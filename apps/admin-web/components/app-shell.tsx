@@ -26,7 +26,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const authorised = !requiredPermission || hasPermission(session?.permissions, requiredPermission);
 
   useEffect(() => {
-    if (publicRoute || pathname === '/access-denied' || pathname === '/step-up') return;
+    if (publicRoute) return;
     if (status === 'anonymous') {
       const returnTo = encodeURIComponent(pathname || '/');
       router.replace(`/login?returnTo=${returnTo}`);

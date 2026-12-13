@@ -33,8 +33,8 @@ type ConsentReview = {
   wordingVersion: string;
   exactConsentWording?: string;
   privacyNoticeVersion?: string;
-  evidenceAssetIds?: string[];
-  externalEvidenceReferences?: ExternalEvidenceReference[];
+  evidenceAssetIds?: string[] | null;
+  externalEvidenceReferences?: ExternalEvidenceReference[] | null;
   privacyNoticeReviewed: boolean;
   optOutProcessReviewed: boolean;
   sampleRecordsReviewed: boolean;
@@ -153,7 +153,7 @@ function dateInputValue(value?: string): string {
   return value ? value.slice(0, 10) : '';
 }
 
-function evidenceReferenceText(values?: ExternalEvidenceReference[]): string {
+function evidenceReferenceText(values?: ExternalEvidenceReference[] | null): string {
   return (values ?? []).map((value) => value.reference + ' | ' + value.sha256Checksum).join('\n');
 }
 

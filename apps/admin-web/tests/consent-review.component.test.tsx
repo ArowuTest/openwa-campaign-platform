@@ -235,3 +235,28 @@ test('explains that external evidence checksums are optional at draft creation a
   expect(screen.getByPlaceholderText('consent-policy.pdf | 64-character SHA-256 checksum').getAttribute('aria-invalid')).toBe('true');
   expect(calls.some((call) => call.path === '/v1/consent-reviews' && call.init.method === 'POST')).toBe(false);
 });
+
+
+test('submitted external-only review renders actual null asset array without crashing', async () => {
+  const external = [{ reference: 'synthetic-evidence.txt', sha256Checksum: 'ab'.repeat(32) }];
+  let current = review({ evidenceAssetIds: [], externalEvidenceReferences: external });
+  const respond = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = String(input).replace('/api', '');
+    if (path.startsWith('/v1/consent-reviews?')) return respond({ items: [current], count: 1, hasMore: false });
+    if (path === '/v1/consent-reviews/review-1') return respond(current);
+    if (path === '/v1/consent-reviews/review-1/submit' && init.method === 'POST') {
+      current = review({ ...current, status: 'PENDING_REVIEW', submittedBy: 'maker', version: 2, evidenceAssetIds: null });
+      return respond(current);
+    }
+    throw new Error('Unexpected path ' + path);
+  });
+  render(<ConsentReviewManager />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Festival consent' }));
+  fireEvent.change(await screen.findByLabelText('Submission reason'), { target: { value: 'Synthetic evidence checked' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Submit for checker review' }));
+  expect(await screen.findByText('Review submitted. An independent checker must make the decision.')).toBeTruthy();
+  expect(screen.getByText('Independent checker decision')).toBeTruthy();
+  expect(screen.getByText('synthetic-evidence.txt')).toBeTruthy();
+  expect(screen.getByText('No trusted asset references recorded for this review.')).toBeTruthy();
+});

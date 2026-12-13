@@ -65,8 +65,8 @@ export function ConsentEvidencePanel({
 }: {
   reviewId: string;
   version: number;
-  assetIds?: string[];
-  externalReferences?: ExternalEvidence[];
+  assetIds?: string[] | null;
+  externalReferences?: ExternalEvidence[] | null;
 }) {
   const { session } = useAuth();
   const canRead = hasPermission(session?.permissions, 'consent.read');
@@ -78,8 +78,8 @@ export function ConsentEvidencePanel({
   return (
     <ConsentEvidenceGeneration
       key={generation}
-      assetIds={assetIds}
-      externalReferences={externalReferences}
+      assetIds={assetIds ?? []}
+      externalReferences={externalReferences ?? []}
     />
   );
 }

@@ -25,12 +25,22 @@ export default function MFAPage() {
   const [code, setCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
+  const [restartRequired, setRestartRequired] = useState(false);
+
+  function requireRestart(message: string) {
+    sessionStorage.removeItem('campaign_mfa_challenge');
+    setCode('');
+    setRestartRequired(true);
+    setError(message);
+    setSubmitting(false);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting || restartRequired || code.length !== 6) return;
     const challenge = sessionStorage.getItem('campaign_mfa_challenge') || '';
     if (!challenge) {
-      setError('The sign-in challenge has expired. Start sign in again.');
+      requireRestart('The sign-in challenge is missing or expired. Start sign in again.');
       return;
     }
     setSubmitting(true);
@@ -44,10 +54,9 @@ export default function MFAPage() {
       const session = await refresh();
       router.replace(permittedReturnPath(currentReturnPath(), session?.permissions));
     } catch (cause) {
-      setError(cause instanceof APIError && cause.status === 401
-        ? 'That verification code could not be accepted. Check the current code and try again.'
-        : cause instanceof Error ? cause.message : 'Verification could not be completed.');
-      setSubmitting(false);
+      requireRestart(cause instanceof APIError && cause.status === 401
+        ? 'The code was not accepted, or the sign-in challenge has expired or been used. Start sign in again with a current code.'
+        : 'Verification could not be completed. The challenge may have been used. Start sign in again.');
     }
   }
 
@@ -62,8 +71,9 @@ export default function MFAPage() {
       {error ? <div className="alert alert-danger" role="alert">{error}</div> : null}
       <form className="form-stack" onSubmit={submit}>
         <label>Authentication code<input className="otp-input" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} required /></label>
-        <button className="primary auth-submit" type="submit" disabled={submitting || code.length !== 6}>{submitting ? 'Verifying…' : 'Verify and continue'}</button>
+        <button className="primary auth-submit" type="submit" disabled={submitting || restartRequired || code.length !== 6}>{submitting ? 'Verifying…' : 'Verify and continue'}</button>
       </form>
+      {restartRequired ? <button type="button" className="secondary" onClick={() => router.replace(`/login?returnTo=${encodeURIComponent(currentReturnPath())}`)}>Start sign in again</button> : null}
       <Link className="auth-secondary-link" href="/login">Use a different account</Link>
     </section>
   );

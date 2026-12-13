@@ -3,11 +3,13 @@ package importer
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"campaign-platform/internal/consent"
 	pgretry "campaign-platform/internal/persistence/postgres"
 )
 
@@ -24,6 +26,7 @@ type mergeBasis struct {
 	ExpiresAt                                          sql.NullTime
 	ImportStatus, ReviewStatus                         string
 	ReviewExpiresAt                                    sql.NullTime
+	ExternalEvidenceJSON                               []byte
 	SourceSystem                                       string
 	MalwareStatus                                      string
 	ContentSignatureValid                              bool
@@ -84,7 +87,16 @@ func (r *PostgreSQLMergeRepository) mergeOnce(ctx context.Context, importID stri
 	if err := tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE malware_scan_status<>'CLEAN') FROM consent_review_evidence WHERE consent_review_id=(SELECT consent_review_id FROM audience_imports WHERE id=$1::uuid)`, importID).Scan(&evidenceCount, &unsafeEvidence); err != nil {
 		return MergeResult{}, fmt.Errorf("check consent evidence: %w", err)
 	}
-	if evidenceCount == 0 || unsafeEvidence != 0 {
+	// Approved offline reviews may carry either clean uploaded evidence or
+	// checksummed external evidence. Never interpret a checksum as a scan
+	// result, and never allow external references to override an unsafe file.
+	var external []consent.ExternalEvidenceReference
+	if err := json.Unmarshal(basis.ExternalEvidenceJSON, &external); err != nil {
+		return MergeResult{}, ErrConsentBasis
+	}
+	normalised, err := consent.NormalizeExternalEvidence(external)
+	if err != nil || len(normalised) != len(external) || unsafeEvidence != 0 ||
+		(evidenceCount == 0 && len(normalised) == 0) {
 		return MergeResult{}, ErrConsentBasis
 	}
 	var stagedCount, invalidGeography int
@@ -156,7 +168,7 @@ func lockMergeBasis(ctx context.Context, tx *sql.Tx, importID string) (mergeBasi
 	const query = `
 SELECT ai.organisation_id::text,ai.purpose_id::text,upper(coalesce(ai.channel,'')),coalesce(ai.wording_version,''),
        coalesce(ai.uploaded_by::text,''),coalesce(ai.approved_by::text,''),coalesce(ai.granted_at,ai.approved_at,ai.created_at),ai.expires_at,
-       ai.status,cr.status,cr.expires_at,coalesce(ai.source_system,''),ai.malware_scan_status,ai.content_signature_valid,ai.update_policy
+       ai.status,cr.status,cr.expires_at,cr.external_evidence_references::text,coalesce(ai.source_system,''),ai.malware_scan_status,ai.content_signature_valid,ai.update_policy
 FROM audience_imports ai
 JOIN consent_reviews cr ON cr.id=ai.consent_review_id AND cr.organisation_id=ai.organisation_id
 JOIN consent_purposes cp ON cp.id=ai.purpose_id
@@ -168,7 +180,7 @@ JOIN consent_purposes cp ON cp.id=ai.purpose_id
 WHERE ai.id=$1::uuid
 FOR UPDATE OF ai`
 	var b mergeBasis
-	err := tx.QueryRowContext(ctx, query, importID).Scan(&b.OrganisationID, &b.PurposeID, &b.Channel, &b.WordingVersion, &b.UploadedBy, &b.ApprovedBy, &b.GrantedAt, &b.ExpiresAt, &b.ImportStatus, &b.ReviewStatus, &b.ReviewExpiresAt, &b.SourceSystem, &b.MalwareStatus, &b.ContentSignatureValid, &b.UpdatePolicy)
+	err := tx.QueryRowContext(ctx, query, importID).Scan(&b.OrganisationID, &b.PurposeID, &b.Channel, &b.WordingVersion, &b.UploadedBy, &b.ApprovedBy, &b.GrantedAt, &b.ExpiresAt, &b.ImportStatus, &b.ReviewStatus, &b.ReviewExpiresAt, &b.ExternalEvidenceJSON, &b.SourceSystem, &b.MalwareStatus, &b.ContentSignatureValid, &b.UpdatePolicy)
 	return b, err
 }
 

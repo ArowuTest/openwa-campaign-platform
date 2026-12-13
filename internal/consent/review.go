@@ -210,7 +210,7 @@ func NewReview(input CreateInput, now time.Time) (Review, error) {
 	if input.CollectionPeriodFrom != nil && input.CollectionPeriodTo != nil && input.CollectionPeriodTo.Before(*input.CollectionPeriodFrom) {
 		return Review{}, &InputError{Field: "collectionPeriodTo", Reason: "collection period end precedes start"}
 	}
-	externalEvidence, err := normalizeExternalEvidence(input.ExternalEvidenceReferences)
+	externalEvidence, err := NormalizeExternalEvidence(input.ExternalEvidenceReferences)
 	if err != nil {
 		return Review{}, err
 	}
@@ -322,7 +322,10 @@ func (r Review) Revoke(in RevokeInput, now time.Time) (Review, error) {
 	r.Version++
 	return r, nil
 }
-func normalizeExternalEvidence(values []ExternalEvidenceReference) ([]ExternalEvidenceReference, error) {
+
+// NormalizeExternalEvidence validates and canonicalises externally reviewed evidence references.
+// A checksum records the reviewer's evidence reference; it is not a malware scan.
+func NormalizeExternalEvidence(values []ExternalEvidenceReference) ([]ExternalEvidenceReference, error) {
 	seen := map[string]struct{}{}
 	out := make([]ExternalEvidenceReference, 0, len(values))
 	for _, value := range values {

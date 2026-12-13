@@ -9,6 +9,8 @@ import { hasPermission } from '../../lib/session';
 import { ConsentEvidencePanel } from './consent-evidence-panel';
 
 type ReviewScope = 'ORGANISATION' | 'SOURCE' | 'CAMPAIGN';
+type OrganisationChoice = { id: string; legalName: string; tradingName?: string; status: string };
+
 
 type ExternalEvidenceReference = {
   reference: string;
@@ -224,6 +226,10 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
   const { session } = useAuth();
   const canWrite = hasPermission(session?.permissions, 'consent.write');
   const canReview = hasPermission(session?.permissions, 'consent.review');
+  const canChooseOrganisation = canWrite && hasPermission(session?.permissions, 'organisation.read');
+  const [organisations, setOrganisations] = useState<OrganisationChoice[]>([]);
+  const [organisationLoad, setOrganisationLoad] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [organisationAttempt, setOrganisationAttempt] = useState(0);
   const [items, setItems] = useState<ConsentReview[]>([]);
   const [selected, setSelected] = useState<ConsentReview | null>(null);
   const [revisionSource, setRevisionSource] = useState<ConsentReview | null>(null);
@@ -241,6 +247,24 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
   const [nextReviewAt, setNextReviewAt] = useState('');
   const [decisionReason, setDecisionReason] = useState('');
   const [revokeReason, setRevokeReason] = useState('');
+
+  useEffect(() => {
+    if (!canChooseOrganisation) return;
+    let cancelled = false;
+    void collectBoundedPages<OrganisationChoice>(
+      (cursor) => apiRequest<ListEnvelope<OrganisationChoice>>('/v1/organisations?limit=100' +
+        (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')), 20
+    ).then((values) => {
+      if (cancelled) return;
+      setOrganisations(values.filter(item => item.status === 'ACTIVE'));
+      setOrganisationLoad('ready');
+    }).catch(() => {
+      if (cancelled) return;
+      setOrganisations([]);
+      setOrganisationLoad('error');
+    });
+    return () => { cancelled = true; };
+  }, [canChooseOrganisation, organisationAttempt]);
 
   async function load() {
     setState('loading');
@@ -322,6 +346,13 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
     const form = event.currentTarget;
     const data = new FormData(form);
     const payload = buildCreatePayload(data, scope);
+    if (canChooseOrganisation && !revisionSource &&
+        (organisationLoad !== 'ready' || !organisations.some(item => item.id === payload.organisationId))) {
+      setMessage('Select an active organisation before creating a review.');
+      setFormErrors({ organisationId: 'Select an active organisation.' });
+      setFormFailed(true);
+      return;
+    }
     const evidenceError = externalEvidenceValidationMessage(data.get('externalEvidenceReferences'));
     if (evidenceError) {
       setMessage(evidenceError);
@@ -539,7 +570,28 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
           <p className="muted">{revisionSource
             ? 'Create a corrected draft while preserving the selected draft as superseded audit evidence.'
             : 'Capture the purpose, collection provenance, exact wording and evidence reviewed during client vetting.'}</p>
-          <label>Organisation ID<input name="organisationId" aria-invalid={Boolean(formErrors.organisationId)} required readOnly={Boolean(revisionSource)} defaultValue={revisionSource?.organisationId ?? ''} />{fieldFeedback("organisationId")}</label>
+          {canChooseOrganisation && !revisionSource ? (
+            <>
+              <label>Organisation<select name="organisationId" required defaultValue="" aria-invalid={Boolean(formErrors.organisationId)}
+                disabled={organisationLoad !== 'ready' || organisations.length === 0}>
+                <option value="">Select an active organisation</option>
+                {organisations.map(item => <option key={item.id} value={item.id}>
+                  {item.tradingName ? item.tradingName + ' (' + item.legalName + ')' : item.legalName}
+                </option>)}
+              </select>{fieldFeedback("organisationId")}</label>
+              {organisationLoad === 'loading' ? <p role="status">Loading active organisations…</p> : null}
+              {organisationLoad === 'ready' && organisations.length === 0 ? <p role="status">No active organisations. Activate an organisation before recording a consent review.</p> : null}
+              {organisationLoad === 'error' ? <div role="alert">
+                <p>Unable to load active organisations. Retry before creating a review.</p>
+                <button type="button" className="secondary" onClick={() => {
+                  setOrganisationLoad('loading');
+                  setOrganisationAttempt(current => current + 1);
+                }}>Retry organisations</button>
+              </div> : null}
+            </>
+          ) : (
+            <label>Organisation ID<input name="organisationId" aria-invalid={Boolean(formErrors.organisationId)} required readOnly={Boolean(revisionSource)} defaultValue={revisionSource?.organisationId ?? ''} />{fieldFeedback("organisationId")}</label>
+          )}
           <label>Review name<input name="name" aria-invalid={Boolean(formErrors.name)} required maxLength={250} placeholder="e.g. Festival registration consent – August 2026" defaultValue={revisionSource?.name ?? ''} />{fieldFeedback("name")}</label>
           <label>Review scope<select name="scope" aria-invalid={Boolean(formErrors.scope)} value={scope} onChange={(event) => setScope(event.target.value as ReviewScope)}>{scopes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select>{fieldFeedback("scope")}</label>
           {scope === 'SOURCE' ? <label>Source system<input name="sourceSystem" aria-invalid={Boolean(formErrors.sourceSystem)} required placeholder="CRM export, website form, partner database" defaultValue={revisionSource?.sourceSystem ?? ''} />{fieldFeedback("sourceSystem")}</label> : null}
@@ -575,7 +627,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
           <label>Restrictions<textarea name="restrictions" aria-invalid={Boolean(formErrors.restrictions)} rows={3} placeholder="Required for an approved-with-restrictions decision." defaultValue={revisionSource?.restrictions ?? ''} />{fieldFeedback("restrictions")}</label>
           {revisionSource ? <label>Revision reason<textarea name="revisionReason" aria-invalid={Boolean(formErrors.revisionReason)} rows={2} minLength={8} required placeholder="Explain what evidence or wording is being corrected." />{fieldFeedback("revisionReason")}</label> : null}
           <div className="button-row">
-            <button className="primary" disabled={state === 'saving' || !canWrite}>{state === 'saving' ? 'Saving…' : revisionSource ? 'Create corrected draft' : 'Create draft review'}</button>
+            <button className="primary" disabled={state === 'saving' || !canWrite || (canChooseOrganisation && !revisionSource && (organisationLoad !== 'ready' || organisations.length === 0))}>{state === 'saving' ? 'Saving…' : revisionSource ? 'Create corrected draft' : 'Create draft review'}</button>
             {revisionSource ? <button type="button" className="secondary" disabled={state === 'saving'} onClick={() => { setRevisionSource(null); setScope('ORGANISATION'); setMessage('Draft revision cancelled.'); }}>Cancel revision</button> : null}
           </div>
         </form>

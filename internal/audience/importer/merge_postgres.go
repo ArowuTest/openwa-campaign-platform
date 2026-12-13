@@ -20,17 +20,17 @@ import (
 type PostgreSQLMergeRepository struct{ DB *sql.DB }
 
 type mergeBasis struct {
-	OrganisationID, PurposeID, Channel, WordingVersion string
-	UploadedBy, ApprovedBy                             string
-	GrantedAt                                          time.Time
-	ExpiresAt                                          sql.NullTime
-	ImportStatus, ReviewStatus                         string
-	ReviewExpiresAt                                    sql.NullTime
-	ExternalEvidenceJSON                               []byte
-	SourceSystem                                       string
-	MalwareStatus                                      string
-	ContentSignatureValid                              bool
-	UpdatePolicy                                       UpdatePolicy
+	OrganisationID, ReviewID, PurposeID, Channel, WordingVersion string
+	UploadedBy, ApprovedBy                                       string
+	GrantedAt                                                    time.Time
+	ExpiresAt                                                    sql.NullTime
+	ImportStatus, ReviewStatus                                   string
+	ReviewExpiresAt                                              sql.NullTime
+	ExternalEvidenceJSON                                         []byte
+	SourceSystem                                                 string
+	MalwareStatus                                                string
+	ContentSignatureValid                                        bool
+	UpdatePolicy                                                 UpdatePolicy
 }
 
 func (r *PostgreSQLMergeRepository) Merge(ctx context.Context, importID string, now time.Time) (MergeResult, error) {
@@ -52,20 +52,37 @@ func (r *PostgreSQLMergeRepository) mergeOnce(ctx context.Context, importID stri
 	}
 	defer tx.Rollback()
 
-	basis, err := lockMergeBasis(ctx, tx, importID)
+	// Lock the import and return a committed historical result before checking
+	// present-day authority. Replay never recreates recipients or grants.
+	var lockedID string
+	err = tx.QueryRowContext(ctx, "SELECT id::text FROM audience_imports WHERE id=$1::uuid FOR UPDATE", importID).Scan(&lockedID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MergeResult{}, ErrImportNotApproved
 	}
 	if err != nil {
-		return MergeResult{}, fmt.Errorf("load import merge basis: %w", err)
+		return MergeResult{}, err
 	}
 	if existing, ok, err := loadMergeResult(ctx, tx, importID); err != nil {
 		return MergeResult{}, err
 	} else if ok {
-		if err := tx.Commit(); err != nil {
+		if err = tx.Commit(); err != nil {
 			return MergeResult{}, err
 		}
 		return existing, nil
+	}
+	basis, err := lockMergeBasis(ctx, tx, importID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MergeResult{}, ErrConsentBasis
+	}
+	if err != nil {
+		return MergeResult{}, fmt.Errorf("load import merge basis: %w", err)
+	}
+	valid, err := validImportConsentBasis(ctx, tx, basis.OrganisationID, basis.ReviewID, basis.PurposeID, basis.Channel, basis.WordingVersion, basis.SourceSystem, now)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	if !valid {
+		return MergeResult{}, ErrConsentBasis
 	}
 	if basis.ImportStatus != "APPROVED" && basis.ImportStatus != "IMPORTING" {
 		return MergeResult{}, ErrImportNotApproved
@@ -166,7 +183,7 @@ func (r *PostgreSQLMergeRepository) mergeOnce(ctx context.Context, importID stri
 
 func lockMergeBasis(ctx context.Context, tx *sql.Tx, importID string) (mergeBasis, error) {
 	const query = `
-SELECT ai.organisation_id::text,ai.purpose_id::text,upper(coalesce(ai.channel,'')),coalesce(ai.wording_version,''),
+SELECT ai.organisation_id::text,ai.consent_review_id::text,ai.purpose_id::text,upper(coalesce(ai.channel,'')),coalesce(ai.wording_version,''),
        coalesce(ai.uploaded_by::text,''),coalesce(ai.approved_by::text,''),coalesce(ai.granted_at,ai.approved_at,ai.created_at),ai.expires_at,
        ai.status,cr.status,cr.expires_at,cr.external_evidence_references::text,coalesce(ai.source_system,''),ai.malware_scan_status,ai.content_signature_valid,ai.update_policy
 FROM audience_imports ai
@@ -180,7 +197,7 @@ JOIN consent_purposes cp ON cp.id=ai.purpose_id
 WHERE ai.id=$1::uuid
 FOR UPDATE OF ai`
 	var b mergeBasis
-	err := tx.QueryRowContext(ctx, query, importID).Scan(&b.OrganisationID, &b.PurposeID, &b.Channel, &b.WordingVersion, &b.UploadedBy, &b.ApprovedBy, &b.GrantedAt, &b.ExpiresAt, &b.ImportStatus, &b.ReviewStatus, &b.ReviewExpiresAt, &b.ExternalEvidenceJSON, &b.SourceSystem, &b.MalwareStatus, &b.ContentSignatureValid, &b.UpdatePolicy)
+	err := tx.QueryRowContext(ctx, query, importID).Scan(&b.OrganisationID, &b.ReviewID, &b.PurposeID, &b.Channel, &b.WordingVersion, &b.UploadedBy, &b.ApprovedBy, &b.GrantedAt, &b.ExpiresAt, &b.ImportStatus, &b.ReviewStatus, &b.ReviewExpiresAt, &b.ExternalEvidenceJSON, &b.SourceSystem, &b.MalwareStatus, &b.ContentSignatureValid, &b.UpdatePolicy)
 	return b, err
 }
 

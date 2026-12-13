@@ -7,11 +7,14 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"testing"
 	"time"
 
+	"campaign-platform/internal/audience/cohort"
+	f "campaign-platform/internal/audience/filter"
 	"campaign-platform/internal/consent"
 	"campaign-platform/internal/organisation"
 	_ "campaign-platform/internal/persistence/database"
@@ -59,7 +62,7 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	reviewService := consent.NewService(&postgresrepo.ConsentRepository{DB: db}).WithOrganisationReader(orgs)
 	digest := sha256.Sum256([]byte("Harmless independently reviewed synthetic consent evidence"))
 	draft, err := reviewService.Create(ctx, consent.CreateInput{
-		OrganisationID: org, Scope: consent.ReviewScopeOrganisation, Name: "Reviewed upload QA", PurposeDescription: "Synthetic notifications", PurposeCode: "QA_PROMO", Channel: "WHATSAPP", ConsentSource: "Synthetic registration", CollectionMethod: "Explicit opt-in", ControllerRole: "Controller", WordingVersion: "v1", ExactConsentWording: "I agree to receive synthetic test notifications.", PrivacyNoticeVersion: "v1", PermittedMessageCategory: "Synthetic notifications", PermittedCountries: []string{"NG"}, PrivacyNoticeReviewed: true, OptOutProcessReviewed: true, SampleRecordsReviewed: true, SampleReviewNotes: "Reviewed synthetic records without identifiers.", ExternalEvidenceReferences: []consent.ExternalEvidenceReference{{Reference: "synthetic-proof.txt", SHA256Checksum: hex.EncodeToString(digest[:])}}, CreatedBy: maker,
+		OrganisationID: org, Scope: consent.ReviewScopeSource, SourceSystem: "client-secure-export", Name: "Reviewed upload QA", PurposeDescription: "Synthetic notifications", PurposeCode: "QA_PROMO", Channel: "WHATSAPP", ConsentSource: "Synthetic registration", CollectionMethod: "Explicit opt-in", ControllerRole: "Controller", WordingVersion: "v1", ExactConsentWording: "I agree to receive synthetic test notifications.", PrivacyNoticeVersion: "v1", PermittedMessageCategory: "Synthetic notifications", PermittedCountries: []string{"NG"}, PrivacyNoticeReviewed: true, OptOutProcessReviewed: true, SampleRecordsReviewed: true, SampleReviewNotes: "Reviewed synthetic records without identifiers.", ExternalEvidenceReferences: []consent.ExternalEvidenceReference{{Reference: "synthetic-proof.txt", SHA256Checksum: hex.EncodeToString(digest[:])}}, CreatedBy: maker,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +102,15 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	input.ClientRequestID = "reviewed-upload-" + org
 	input.ExpectedBytes = int64(len(payload))
 	input.Mapping = ColumnMapping{MSISDN: "msisdn"}
+	// Reject mismatched/missing source before a new upload accepts bytes.
+	for _, source := range []string{"other-source", ""} {
+		wrong := input
+		wrong.SourceSystem = source
+		wrong.ClientRequestID += "-wrong-" + source
+		if _, _, err := service.Create(ctx, wrong); !errors.Is(err, ErrImportApprovalEvidence) {
+			t.Fatalf("out-of-scope upload admitted: %q err=%v", source, err)
+		}
+	}
 	session, created, err := service.Create(ctx, input)
 	if err != nil || !created {
 		t.Fatalf("create=%v err=%v", created, err)
@@ -154,12 +166,41 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	if _, err = imports.Approve(ctx, batch.ID, maker, batch.Version); !errors.Is(err, ErrMakerChecker) {
 		t.Fatalf("uploader approval not rejected: %v", err)
 	}
+	// Isolated fault injection changes the review fixture, not immutable
+	// import metadata, to model a stale or inconsistent authority.
+	for _, source := range []string{"wrong-source", " "} {
+		exec("UPDATE consent_reviews SET source_system=$2 WHERE id=$1::uuid", approved.ID, source)
+		if _, err = imports.Approve(ctx, batch.ID, checker, batch.Version); !errors.Is(err, ErrImportApprovalEvidence) {
+			t.Fatalf("scope mismatch approved: %v", err)
+		}
+		exec("UPDATE consent_reviews SET source_system='client-secure-export' WHERE id=$1::uuid", approved.ID)
+	}
+	exec("UPDATE consent_reviews SET expires_at=$2 WHERE id=$1::uuid", approved.ID, imports.Clock())
+	if _, err = imports.Approve(ctx, batch.ID, checker, batch.Version); !errors.Is(err, ErrImportApprovalEvidence) {
+		t.Fatalf("expiry boundary accepted: %v", err)
+	}
+	exec("UPDATE consent_reviews SET expires_at=$2 WHERE id=$1::uuid", approved.ID, expiry)
+	exec("UPDATE consent_purposes SET code='OTHER_PURPOSE' WHERE id=$1::uuid", purpose)
+	if _, err = imports.Approve(ctx, batch.ID, checker, batch.Version); !errors.Is(err, ErrImportApprovalEvidence) {
+		t.Fatalf("mismatched purpose approved: %v", err)
+	}
+	exec("UPDATE consent_purposes SET code='QA_PROMO' WHERE id=$1::uuid", purpose)
 	batch, err = imports.Approve(ctx, batch.ID, checker, batch.Version)
 	if err != nil || batch.ApprovedBy != checker {
 		t.Fatalf("import approval err=%v", err)
 	}
 	merger := &PostgreSQLMergeRepository{DB: db}
 	mergeAt := now.Add(5 * time.Minute)
+	exec("UPDATE consent_reviews SET source_system='wrong-source' WHERE id=$1::uuid", approved.ID)
+	if _, err = merger.Merge(ctx, batch.ID, mergeAt); !errors.Is(err, ErrConsentBasis) {
+		t.Fatalf("out-of-scope merge admitted: %v", err)
+	}
+	exec("UPDATE consent_reviews SET source_system='client-secure-export' WHERE id=$1::uuid", approved.ID)
+	exec("UPDATE consent_purposes SET code='OTHER_PURPOSE' WHERE id=$1::uuid", purpose)
+	if _, err = merger.Merge(ctx, batch.ID, mergeAt); !errors.Is(err, ErrConsentBasis) {
+		t.Fatalf("mismatched purpose merged: %v", err)
+	}
+	exec("UPDATE consent_purposes SET code='QA_PROMO' WHERE id=$1::uuid", purpose)
 	// Fault injection against the disposable fixture only: malformed or absent
 	// evidence and an unsafe uploaded file must not be rescued by external evidence.
 	var original string
@@ -194,6 +235,74 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	same, created, err := recon.Close(ctx, batch.ID, checker, "Synthetic upload row totals reconciled")
 	if err != nil || created || same.ID != record.ID {
 		t.Fatalf("reconciliation replay created=%v err=%v", created, err)
+	}
+	// Exercise the actual cohort compiler against the reconciled upload, not
+	// separately seeded cohort contacts. Membership is never inferred from
+	// preview counts or an artificial equal-sized split.
+	reg, err := f.NewRegistry(f.DefaultDefinitions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler := cohort.NewCompiler(reg)
+	eligibility := cohort.EligibilityContext{OrganisationID: org, PurposeID: purpose, Channel: "WHATSAPP", AsOf: mergeAt}
+	readGroup := func(part, total int) map[string]bool {
+		t.Helper()
+		group := f.Group{Join: f.JoinAnd, Rules: []f.Rule{{DefinitionCode: f.ImportCohortCode, Operator: f.OperatorEquals, Values: []any{fmt.Sprintf("%s/%d/%d", batch.ID, part, total)}}}}
+		query, err := compiler.Compile(group, eligibility)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := db.QueryContext(ctx, query.SQL, query.Args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		members := map[string]bool{}
+		for rows.Next() {
+			var id string
+			if err = rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if members[id] {
+				t.Fatal("duplicate member")
+			}
+			members[id] = true
+		}
+		if err = rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return members
+	}
+	all := readGroup(1, 1)
+	if len(all) != 32 {
+		t.Fatalf("eligible=%d want=32", len(all))
+	}
+	union := map[string]bool{}
+	sizes := []int{}
+	for i := 1; i <= 2; i++ {
+		part, again := readGroup(i, 2), readGroup(i, 2)
+		if len(part) == 0 || len(part) != len(again) {
+			t.Fatal("empty or unstable cohort")
+		}
+		sizes = append(sizes, len(part))
+		for id := range part {
+			if !all[id] || !again[id] || union[id] {
+				t.Fatal("overlapping, foreign or unstable membership")
+			}
+			union[id] = true
+		}
+	}
+	if len(union) != len(all) {
+		t.Fatal("cohort partition lost eligible contacts")
+	}
+	t.Logf("Reconciled import: two stable disjoint cohorts (%d + %d = 32)", sizes[0], sizes[1])
+	revoked, err := reviewService.Revoke(ctx, approved.ID, consent.RevokeInput{ActorID: checker, ExpectedVersion: approved.Version, Reason: "Synthetic authority withdrawn after merge"})
+	if err != nil || revoked.Status != consent.StatusRevoked {
+		t.Fatalf("revoke=%v", err)
+	}
+	replay, err = merger.Merge(ctx, batch.ID, mergeAt)
+	if err != nil || replay != result {
+		t.Fatalf("historical merge replay after revocation changed: %+v %v", replay, err)
 	}
 	t.Log("34 source rows; 32 valid; 1 duplicate; 1 invalid; 32 unique contacts and consent grants; reconciled; no provider")
 }

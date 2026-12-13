@@ -316,3 +316,13 @@ func TestAudienceUploadSessionHTTPDirectTargetAndConfirm(t *testing.T) {
 		t.Fatalf("confirm replay: %d %s", replayResponse.Code, replayResponse.Body.String())
 	}
 }
+
+func TestAudienceUploadConsentDenialIsActionable(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/audience-import-upload-sessions", nil)
+	rec := httptest.NewRecorder()
+	server := &Server{}
+	server.writeAudienceUploadError(rec, req, importer.ErrImportApprovalEvidence)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "AUDIENCE_UPLOAD_CONSENT_REQUIRED") || !strings.Contains(rec.Body.String(), "matching purpose, wording, channel and source") {
+		t.Fatalf("unexpected consent denial: %d %s", rec.Code, rec.Body.String())
+	}
+}

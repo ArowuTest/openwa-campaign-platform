@@ -2108,6 +2108,11 @@ paths:
         '400': { description: Invalid governed upload request }
         '409': { description: Idempotency key reused with different upload metadata }
         '413': { description: Source exceeds configured upload limit }
+        '422':
+          description: Current approved consent basis required (AUDIENCE_UPLOAD_CONSENT_REQUIRED)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '503': { description: Resumable upload is unavailable }
   /audience-import-upload-sessions/{id}:
     get:

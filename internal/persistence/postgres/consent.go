@@ -152,12 +152,25 @@ WITH changed AS (
     superseded_by_id=NULLIF($17,'')::uuid,
     decision_reason=NULLIF($18,'')
   WHERE id=$1::uuid AND version=$19
-  RETURNING id,status,version,coalesce(revoked_by,reviewed_by,submitted_by,created_by) AS actor
+  RETURNING id,status,version,coalesce(revoked_by,reviewed_by,submitted_by,created_by) AS actor,
+    organisation_id,permitted_purpose_code,name,purpose_description,channel,wording_version,permitted_message_category
+), provisioned AS (
+  INSERT INTO consent_purposes(organisation_id,consent_review_id,code,name,description,
+    channel,wording_version,permitted_message_category,active,created_at,updated_at)
+  SELECT organisation_id,id,permitted_purpose_code,name,purpose_description,
+    channel,wording_version,permitted_message_category,true,$13,$13
+  FROM changed WHERE status='APPROVED'
+  RETURNING id,consent_review_id
+), retired AS (
+  UPDATE consent_purposes cp SET active=false,updated_at=$13
+  FROM changed c WHERE cp.consent_review_id=c.id AND cp.active
+    AND c.status IN ('REVOKED','SUPERSEDED','EXPIRED','REJECTED','SUSPENDED')
+  RETURNING cp.id
 ), event AS (
   INSERT INTO consent_review_events(
     consent_review_id,event_type,actor_id,reason,review_version,evidence
   )
-  SELECT id,
+  SELECT c.id,
     CASE
       WHEN status='APPROVED' AND $3='APPROVED_WITH_RESTRICTIONS' THEN 'APPROVED_WITH_RESTRICTIONS'
       WHEN status='APPROVED' THEN 'APPROVED'
@@ -167,8 +180,9 @@ WITH changed AS (
       WHEN status='PENDING_REVIEW' THEN 'SUBMITTED'
       ELSE 'EXPIRED'
     END,
-    actor,$18,version,jsonb_build_object('outcome',$3,'expiresAt',$7)
-  FROM changed
+    actor,$18,c.version,jsonb_build_object('outcome',$3,'expiresAt',$7) ||
+      CASE WHEN p.id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('purposeId',p.id) END
+  FROM changed c LEFT JOIN provisioned p ON p.consent_review_id=c.id
 )
 SELECT count(*) FROM changed`,
 		review.ID, review.Status, review.Outcome, review.SubmittedBy, review.ReviewedBy,
@@ -213,6 +227,11 @@ WHERE id=$1::uuid AND version=$2 AND status IN ('APPROVED','DRAFT')`,
 	}
 	if affected != 1 {
 		return consent.ErrConflict
+	}
+	// Keep the old purpose ID and its historical references. Supersession
+	// retires it atomically; the replacement has no purpose until approved.
+	if _, err = tx.ExecContext(ctx, "UPDATE consent_purposes SET active=false,updated_at=$2 WHERE consent_review_id=$1::uuid AND active", previous.ID, previous.UpdatedAt); err != nil {
+		return err
 	}
 	if err = insertConsentReview(ctx, tx, replacement); err != nil {
 		return err

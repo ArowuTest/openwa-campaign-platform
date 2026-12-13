@@ -22,8 +22,8 @@ import (
 )
 
 // Joined service-level acceptance in a dedicated disposable database. Actors
-// and purpose are fixtures, not authenticated browser sessions; the review
-// itself is created, submitted and independently approved by the real service.
+// are fixtures, not authenticated browser sessions; the review and linked
+// purpose are provisioned through the real independent approval service.
 func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	dsn := os.Getenv("POSTGRES_REVIEWED_UPLOAD_DATABASE_URL")
 	if dsn == "" {
@@ -41,7 +41,7 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var maker, checker, org, purpose string
-	if err = db.QueryRowContext(ctx, "SELECT gen_random_uuid()::text,gen_random_uuid()::text,gen_random_uuid()::text,gen_random_uuid()::text").Scan(&maker, &checker, &org, &purpose); err != nil {
+	if err = db.QueryRowContext(ctx, "SELECT gen_random_uuid()::text,gen_random_uuid()::text,gen_random_uuid()::text").Scan(&maker, &checker, &org); err != nil {
 		t.Fatal(err)
 	}
 	exec := func(query string, args ...any) {
@@ -78,8 +78,12 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	if err != nil || approved.Status != consent.StatusApproved || approved.ReviewedBy != checker {
 		t.Fatalf("approval status=%s err=%v", approved.Status, err)
 	}
-	// Purpose provisioning is a fixture because the current API exposes read-only purpose inventory.
-	exec("INSERT INTO consent_purposes(id,organisation_id,code,name,channel,wording_version,consent_review_id) VALUES($1::uuid,$2::uuid,$3,'QA purpose','WHATSAPP','v1',$4::uuid)", purpose, org, "REVIEWED_"+purpose, approved.ID)
+	catalogue := &consent.PurposeService{Repository: &postgresrepo.ConsentPurposeRepository{DB: db}}
+	page, err := catalogue.ListPage(ctx, org, approved.ID, true, 10, "")
+	if err != nil || len(page.Items) != 1 || page.Items[0].Code != "QA_PROMO" || page.Items[0].WordingVersion != "v1" {
+		t.Fatalf("approval did not provision exact selectable purpose: %+v %v", page, err)
+	}
+	purpose = page.Items[0].ID
 	payload, err := os.ReadFile("../../../docs/testing/fixtures/upload-cohorts.csv")
 	if err != nil {
 		t.Fatal(err)

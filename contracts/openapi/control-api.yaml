@@ -1151,7 +1151,21 @@ paths:
       responses:
         '200': { description: Decision recorded }
         '404': { $ref: '#/components/responses/NotFound' }
-        '422': { $ref: '#/components/responses/ValidationError' }
+        '409':
+          description: Review version conflict or inactive organisation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Independent reviewer required (CONSENT_INDEPENDENT_REVIEWER_REQUIRED), or safe decision validation (CONSENT_DECISION_INVALID).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '500':
+          description: Unexpected failure with a redacted diagnostic and request reference
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /audience-imports/preview:
     post:
       operationId: previewAudienceImport

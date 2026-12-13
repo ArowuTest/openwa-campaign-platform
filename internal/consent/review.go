@@ -262,29 +262,29 @@ func (r Review) Submit(in SubmitInput, now time.Time) (Review, error) {
 }
 func (r Review) Decide(in DecisionInput, now time.Time) (Review, error) {
 	if r.Status != StatusPending {
-		return Review{}, errors.New("only pending reviews can be decided")
+		return Review{}, &InputError{Field: "status", Reason: "only pending reviews can be decided"}
 	}
 	if in.Decision != StatusApproved && in.Decision != StatusRejected {
-		return Review{}, errors.New("decision must be APPROVED or REJECTED")
+		return Review{}, &InputError{Field: "decision", Reason: "decision must be APPROVED or REJECTED"}
 	}
 	if strings.TrimSpace(in.ReviewerID) == "" || in.ReviewerID == r.CreatedBy || in.ReviewerID == r.SubmittedBy {
-		return Review{}, errors.New("decision requires an independent reviewer")
+		return Review{}, ErrIndependentReviewer
 	}
 	if in.ExpectedVersion != r.Version {
 		return Review{}, ErrConflict
 	}
 	if len(strings.TrimSpace(in.Reason)) < 5 {
-		return Review{}, errors.New("a meaningful decision reason is required")
+		return Review{}, &InputError{Field: "reason", Reason: "a meaningful decision reason is required"}
 	}
 	if in.Decision == StatusApproved {
 		if !r.PrivacyNoticeReviewed || !r.OptOutProcessReviewed || !r.SampleRecordsReviewed {
-			return Review{}, errors.New("all mandatory review checks must be completed before approval")
+			return Review{}, &InputError{Field: "reviewChecks", Reason: "all mandatory review checks must be completed before approval"}
 		}
 		if in.ExpiresAt == nil || !in.ExpiresAt.After(now) {
-			return Review{}, errors.New("approved review requires a future expiry date")
+			return Review{}, &InputError{Field: "expiresAt", Reason: "approved review requires a future expiry date"}
 		}
 		if in.ApprovedWithRestrictions && strings.TrimSpace(r.Restrictions) == "" {
-			return Review{}, errors.New("approved-with-restrictions requires explicit restrictions")
+			return Review{}, &InputError{Field: "approvedWithRestrictions", Reason: "approved-with-restrictions requires explicit restrictions"}
 		}
 	}
 	decided := now.UTC()
@@ -398,9 +398,10 @@ func upperValues(values []string) []string {
 }
 
 var (
-	ErrNotFound  = errors.New("consent review not found")
-	ErrConflict  = errors.New("consent review version conflict")
-	ErrDuplicate = errors.New("consent review already exists")
+	ErrNotFound            = errors.New("consent review not found")
+	ErrConflict            = errors.New("consent review version conflict")
+	ErrDuplicate           = errors.New("consent review already exists")
+	ErrIndependentReviewer = errors.New("decision requires an independent reviewer")
 )
 
 type Repository interface {

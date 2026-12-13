@@ -125,6 +125,24 @@ function errorMessage(error: unknown, fallback: string): string {
   if (error instanceof APIError) {
     const reference = error.requestId && /^[a-zA-Z0-9_-]{1,128}$/.test(error.requestId)
       ? ' Reference: ' + error.requestId + '.' : '';
+    if (error.status === 422 && error.code === 'CONSENT_INDEPENDENT_REVIEWER_REQUIRED') {
+      return 'A different authorised reviewer must approve or reject this review. The creator and submitting maker cannot decide it.' + reference;
+    }
+    if (error.status === 422 && error.code === 'CONSENT_DECISION_INVALID') {
+      const candidate = error.details?.fields;
+      const fields = candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+        ? candidate as Record<string, unknown> : {};
+      const reasons: Record<string, string> = {
+        status: 'Only a pending review can be decided. Reload the review.',
+        decision: 'Select approve or reject.',
+        reason: 'Enter a meaningful decision reason.',
+        reviewChecks: 'Complete all mandatory review checks before approval.',
+        expiresAt: 'Enter a future approval expiry date.',
+        approvedWithRestrictions: 'Record the restrictions before approving with restrictions.'
+      };
+      const field = Object.keys(reasons).find((key) => Object.hasOwn(fields, key));
+      if (field) return reasons[field] + reference;
+    }
     if (error.status === 409 && error.code === 'ORGANISATION_NOT_ACTIVE') {
       return 'The organisation must be active before a consent review can be created.' + reference;
     }

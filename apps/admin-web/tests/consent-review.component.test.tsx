@@ -260,3 +260,26 @@ test('submitted external-only review renders actual null asset array without cra
   expect(screen.getByText('synthetic-evidence.txt')).toBeTruthy();
   expect(screen.getByText('No trusted asset references recorded for this review.')).toBeTruthy();
 });
+
+
+test('independent reviewer denial shows an actionable message without exposing arbitrary diagnostics', async () => {
+  const current = review({ status: 'PENDING_REVIEW', createdBy: 'maker', submittedBy: 'maker', version: 2 });
+  const respond = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = String(input).replace('/api', '');
+    if (path.startsWith('/v1/consent-reviews?')) return respond({ items: [current], count: 1, hasMore: false });
+    if (path === '/v1/consent-reviews/review-1') return respond(current);
+    if (path === '/v1/consent-reviews/review-1/decision' && init.method === 'POST') return respond({
+      error: 'CONSENT_INDEPENDENT_REVIEWER_REQUIRED', message: 'Decision rejected', details: { detail: 'private diagnostic' }, requestId: 'qa-checker-required'
+    }, 422);
+    throw new Error('Unexpected path ' + path);
+  });
+  render(<ConsentReviewManager initialReviewId="review-1" />);
+  await screen.findByText('Independent checker decision');
+  fireEvent.change(screen.getByLabelText('Approval expiry (operator local time)'), { target: { value: '2099-01-01T12:00' } });
+  fireEvent.change(screen.getByLabelText('Decision reason'), { target: { value: 'Synthetic negative test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Record approval' }));
+  expect(await screen.findByText(/A different authorised reviewer must approve or reject this review/)).toBeTruthy();
+  expect(screen.getByText(/qa-checker-required/)).toBeTruthy();
+  expect(screen.queryByText(/private diagnostic/)).toBeNull();
+});

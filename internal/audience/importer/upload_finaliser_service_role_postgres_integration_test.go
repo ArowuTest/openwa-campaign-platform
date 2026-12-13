@@ -319,3 +319,59 @@ func (f *uploadFinaliserRoleFixture) upload(t *testing.T) UploadSession {
 	}
 	return session
 }
+
+// Optional isolated real-engine acceptance. The daemon must have the harmless
+// synthetic CSV marker hash installed as a test signature. Never use this
+// fixture or the test signature database as production malware assurance.
+func TestPostgreSQLUploadFinaliserRealClamAV(t *testing.T) {
+	address := os.Getenv("OPENWA_QA_CLAMAV_ADDRESS")
+	if address == "" {
+		t.Skip("OPENWA_QA_CLAMAV_ADDRESS is not set")
+	}
+	if address != "127.0.0.1:55896" {
+		t.Fatal("real scanner QA requires the dedicated loopback daemon")
+	}
+	for _, tc := range []struct {
+		name, payload string
+		infected      bool
+	}{
+		{"clean", "msisdn,country\n08012345678,NG\n", false},
+		{"harmless_signature", "msisdn,country\nOPENWA_QA_SIGNATURE_MARKER_20261213,NG\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUploadFinaliserRoleFixture(t)
+			f.payload = []byte(tc.payload)
+			session := f.upload(t)
+			repo := &PostgreSQLUploadSessionRepository{DB: f.worker}
+			worker := &UploadFinalisationWorker{
+				Repository: repo, Source: &UploadCompositeSource{Store: f.store},
+				Scanner:  malware.ClamAVScanner{Address: address, ScanTimeout: 10 * time.Second, ChunkSize: 7},
+				Imports:  &ImportService{Repository: &PostgreSQLImportRepository{DB: f.worker}, Clock: func() time.Time { return f.now }},
+				WorkerID: "real-clamav-qa", LeaseDuration: 5 * time.Minute, ClaimBatch: 1,
+				SourceRetention: 30 * 24 * time.Hour, Clock: func() time.Time { return f.now },
+			}
+			processed, err := worker.Process(f.ctx)
+			final, getErr := repo.Get(f.ctx, session.ID)
+			if getErr != nil {
+				t.Fatal(getErr)
+			}
+			var count int
+			if queryErr := f.owner.QueryRowContext(f.ctx, "SELECT count(*) FROM audience_imports WHERE upload_session_id=$1::uuid", session.ID).Scan(&count); queryErr != nil {
+				t.Fatal(queryErr)
+			}
+			if tc.infected {
+				if err == nil || processed != 0 || final.State != UploadSessionFailed || final.LinkedImportID != "" || count != 0 || !bytes.Contains([]byte(final.FailureReason), []byte("OpenWA.QA.CSV.Marker")) {
+					t.Fatalf("real scanner did not fail closed: processed=%d state=%s imports=%d failure=%q err=%v", processed, final.State, count, final.FailureReason, err)
+				}
+				return
+			}
+			if err != nil || processed != 1 || final.State != UploadSessionImportCreated || count != 1 {
+				t.Fatalf("clean real scanner result: processed=%d state=%s imports=%d err=%v", processed, final.State, count, err)
+			}
+			batch, err := worker.Imports.Get(f.ctx, final.LinkedImportID)
+			if err != nil || batch.Status != ImportValidating || batch.MalwareStatus != MalwareClean {
+				t.Fatalf("import not ready for validation: %+v %v", batch, err)
+			}
+		})
+	}
+}

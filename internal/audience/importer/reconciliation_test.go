@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -27,12 +28,20 @@ func TestReconciliationServiceClosesBalancedImportIdempotently(t *testing.T) {
 	if !created || record.EvidenceHash == "" || !record.Evidence.ReadyForClosure {
 		t.Fatalf("unexpected record: %+v", record)
 	}
+	now = now.Add(time.Minute)
 	replayed, created, err := service.Close(context.Background(), "imp-1", "reviewer-1", "balanced totals and resolved conflicts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created || replayed.ID != record.ID {
+	if created || replayed.ID != record.ID || replayed.EvidenceHash != record.EvidenceHash || !replayed.CreatedAt.Equal(record.CreatedAt) {
 		t.Fatalf("expected idempotent replay: %+v", replayed)
+	}
+	batch := importsRepo.items["imp-1"]
+	batch.InsertedContacts--
+	batch.UpdatedContacts++
+	importsRepo.items["imp-1"] = batch
+	if _, _, err := service.Close(context.Background(), "imp-1", "reviewer-1", "balanced totals and resolved conflicts"); !errors.Is(err, ErrReconciliationConflict) {
+		t.Fatalf("changed totals: %v", err)
 	}
 }
 

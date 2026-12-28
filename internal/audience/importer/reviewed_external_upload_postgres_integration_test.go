@@ -15,11 +15,16 @@ import (
 
 	"campaign-platform/internal/audience/cohort"
 	f "campaign-platform/internal/audience/filter"
+	mat "campaign-platform/internal/audience/materialisation"
+	"campaign-platform/internal/campaign"
 	"campaign-platform/internal/consent"
 	"campaign-platform/internal/organisation"
 	_ "campaign-platform/internal/persistence/database"
 	postgresrepo "campaign-platform/internal/persistence/postgres"
+	"campaign-platform/internal/provider"
 	"campaign-platform/internal/security/malware"
+	"campaign-platform/internal/segment"
+	"campaign-platform/internal/sender"
 	sharedcrypto "campaign-platform/internal/shared/crypto"
 	"campaign-platform/internal/storage"
 )
@@ -232,6 +237,7 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	if err != nil || !closed || !record.Evidence.ReadyForClosure || !record.Evidence.ValidationBalanced || record.Evidence.ValidationAccounted != 34 || record.Evidence.MergeAccounted != 32 {
 		t.Fatalf("reconciliation: closed=%v evidence=%+v err=%v", closed, record.Evidence, err)
 	}
+	recon.Clock = func() time.Time { return mergeAt.Add(time.Minute) }
 	same, created, err := recon.Close(ctx, batch.ID, checker, "Synthetic upload row totals reconciled")
 	if err != nil || created || same.ID != record.ID {
 		t.Fatalf("reconciliation replay created=%v err=%v", created, err)
@@ -279,12 +285,26 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	}
 	union := map[string]bool{}
 	sizes := []int{}
+	exec(`INSERT INTO organisation_policy_versions(id,organisation_id,allowed_purpose_ids,prohibited_purpose_ids,frequency_caps,contact_retention_days,campaign_retention_days,status,effective_from,version,created_by,submitted_by,approved_by,reason,created_at,updated_at) VALUES(gen_random_uuid(),$1::uuid,jsonb_build_array($2::text),jsonb_build_array(),jsonb_build_array(),365,365,'ACTIVE',$3,1,$4::uuid,$4::uuid,$5::uuid,'Synthetic test policy',$3,$3)`, org, purpose, now.Add(-time.Hour), maker, checker)
+	var pool string
+	if err := db.QueryRowContext(ctx, `INSERT INTO sender_pools(name,organisation_id,status,max_messages_per_minute,daily_capacity) VALUES($1,$2,'ACTIVE',1,100) RETURNING id::text`, "Offline QA "+org, org).Scan(&pool); err != nil {
+		t.Fatal(err)
+	}
+	snapshots := map[string]bool{}
+	exec(`INSERT INTO gateway_pools(id,name,provider,engine,adapter_version,status,capabilities,minimum_healthy_nodes,version) VALUES($1::uuid,$2,'OPENWA','BAILEYS','0.13.0','ACTIVE','["SEND_TEXT"]'::jsonb,1,1)`, pool, "qa-gateway-"+pool)
+	exec(`INSERT INTO provider_capability_definitions(id,provider,channel,engine,adapter_version,capabilities,status,effective_from,version,created_by,approved_by,reason,created_at,updated_at) SELECT gen_random_uuid(),'OPENWA','WHATSAPP','BAILEYS','0.13.0',ARRAY['SEND_TEXT'],'ACTIVE',$1,1,$2::uuid,$3::uuid,'offline QA only',$1,$1 WHERE NOT EXISTS (SELECT 1 FROM provider_capability_definitions WHERE provider='OPENWA' AND engine='BAILEYS' AND status='ACTIVE')`, now.Add(-time.Hour), maker, checker)
 	for i := 1; i <= 2; i++ {
 		part, again := readGroup(i, 2), readGroup(i, 2)
 		if len(part) == 0 || len(part) != len(again) {
 			t.Fatal("empty or unstable cohort")
 		}
 		sizes = append(sizes, len(part))
+		group := f.Group{Join: f.JoinAnd, Rules: []f.Rule{{DefinitionCode: f.ImportCohortCode, Operator: f.OperatorEquals, Values: []any{fmt.Sprintf("%s/%d/2", batch.ID, i)}}}}
+		snapshot := freezeReviewedGroup(t, ctx, db, cohort.NewExecutionService(compiler, &cohort.PostgreSQLQueryRepository{DB: db}), eligibility, group, part, approved.ID, maker, checker, pool, i)
+		if snapshots[snapshot] {
+			t.Fatal("shared snapshot")
+		}
+		snapshots[snapshot] = true
 		for id := range part {
 			if !all[id] || !again[id] || union[id] {
 				t.Fatal("overlapping, foreign or unstable membership")
@@ -305,4 +325,88 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 		t.Fatalf("historical merge replay after revocation changed: %+v %v", replay, err)
 	}
 	t.Log("34 source rows; 32 valid; 1 duplicate; 1 invalid; 32 unique contacts and consent grants; reconciled; no provider")
+}
+
+func freezeReviewedGroup(t *testing.T, ctx context.Context, db *sql.DB, execution *cohort.ExecutionService, eligibility cohort.EligibilityContext, group f.Group, want map[string]bool, review, maker, checker, pool string, part int) string {
+	t.Helper()
+	policies := &organisation.PolicyAdministration{Store: &postgresrepo.OrganisationPolicyRepository{DB: db}}
+	reviews := consent.NewService(&postgresrepo.ConsentRepository{DB: db})
+	service := campaign.NewService(&postgresrepo.CampaignRepository{DB: db}).WithOrganisationReader(organisation.NewService(&postgresrepo.OrganisationRepository{DB: db})).WithOrganisationPolicies(policies).WithConsentReviews(reviews).WithProviderCapabilities(&provider.Service{Store: &provider.PostgreSQLStore{DB: db}}).WithGatewayPools(&sender.GatewayPoolService{Store: &sender.PostgreSQLGovernanceStore{DB: db}})
+	draft, err := service.Create(ctx, campaign.CreateInput{OrganisationID: eligibility.OrganisationID, Name: fmt.Sprintf("QA cohort %d", part), PurposeID: eligibility.PurposeID, ConsentReviewID: review, MaximumUniqueRecipients: int64(len(want)), CreatedBy: maker, Timezone: "UTC", Transport: campaign.TransportSelection{Channel: "WHATSAPP", Provider: "OPENWA", Engine: "BAILEYS", RoutingMode: "SENDER_POOL", GatewayPoolID: pool, SenderPoolID: pool, AdapterVersion: "0.13.0", RequiredCapabilities: []string{"SEND_TEXT"}, FallbackMode: "NONE", RoutingPolicyVersion: "r1", CapacityEvidenceVersion: "c1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := &mat.GovernanceEvidenceResolver{Evidence: &cohort.GovernanceEvidenceResolver{Purposes: &consent.PurposeService{Repository: &postgresrepo.ConsentPurposeRepository{DB: db}}, Reviews: reviews, Policies: policies}}
+	transition := func(input campaign.TransitionInput) {
+		t.Helper()
+		input.ExpectedVersion = draft.Version
+		input.Reason = "Offline reviewed audience acceptance"
+		draft, err = service.Transition(ctx, draft.ID, input)
+		if err != nil {
+			t.Fatalf("%s: %v", input.Action, err)
+		}
+	}
+	transition(campaign.TransitionInput{Action: campaign.ActionSubmitConsentReview, ActorID: maker})
+	transition(campaign.TransitionInput{Action: campaign.ActionApproveConsent, ActorID: checker})
+	transition(campaign.TransitionInput{Action: campaign.ActionStartAudienceBuild, ActorID: maker})
+	basis, config, err := resolver.ResolveMaterialisationEvidence(ctx, mat.MaterialisationJob{Eligibility: eligibility, CampaignID: draft.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &mat.PostgreSQLRepository{DB: db}
+	clock := func() time.Time { return eligibility.AsOf }
+	scheduler := &mat.MaterialisationService{Repository: repo, Clock: clock}
+	job, err := scheduler.Schedule(ctx, mat.ScheduleMaterialisation{CampaignID: draft.ID, Definition: group, DefinitionVersion: 1, Eligibility: eligibility, ConsentPolicyVersion: basis, ConfigurationVersion: config, RequestedBy: maker, ExpectedCount: int64(len(want))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, cancel := context.WithTimeout(ctx, 10*time.Second)
+	worker := &mat.MaterialisationWorker{Repository: repo, Cohorts: execution, Snapshots: &segment.PostgreSQLStore{DB: db}, Evidence: resolver, WorkerID: "reviewed-upload-qa", BatchSize: 5, ClaimBatch: 1, PollInterval: 10 * time.Millisecond, Clock: clock, MaxAttempts: 1, OnError: func(_ mat.MaterialisationJob, e error) {
+		if run.Err() == nil || !errors.Is(e, context.Canceled) {
+			t.Errorf("worker: %v", e)
+		}
+	}}
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(run) }()
+	defer func() { cancel(); <-done }()
+	for job.Status != mat.MaterialisationCompleted {
+		select {
+		case <-run.Done():
+			t.Fatalf("snapshot timeout: %s", job.Status)
+		case <-time.After(15 * time.Millisecond):
+		}
+		job, err = repo.Get(ctx, job.ID)
+		if err != nil || job.Status == mat.MaterialisationFailed {
+			t.Fatalf("snapshot %s: %v", job.Status, err)
+		}
+	}
+	rows, err := db.QueryContext(ctx, `SELECT m.contact_id FROM audience_snapshot_members m JOIN audience_snapshots s ON s.id=m.snapshot_id JOIN campaigns c ON c.id=s.campaign_id WHERE s.id=$1 AND c.id=$2 AND c.consent_review_id=$3 AND c.purpose_id=$4 AND s.eligible_count=$5 AND s.consent_policy_version=$6`, job.SnapshotID, draft.ID, review, eligibility.PurposeID, len(want), basis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if !want[id] || seen[id] {
+			t.Fatal("foreign or duplicate snapshot member")
+		}
+		seen[id] = true
+	}
+	if rows.Err() != nil || len(seen) != len(want) {
+		t.Fatalf("snapshot matched %d/%d: %v", len(seen), len(want), rows.Err())
+	}
+	t.Logf("Draft %d frozen with %d verified members", part, len(seen))
+	var hash string
+	if err := db.QueryRowContext(ctx, `SELECT snapshot_hash FROM audience_snapshots WHERE id=$1 AND campaign_id=$2`, job.SnapshotID, draft.ID).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	transition(campaign.TransitionInput{Action: campaign.ActionValidateAudience, ActorID: checker, AudienceSnapshotID: job.SnapshotID, AudienceSnapshotHash: hash, EligibleAudienceCount: int64(len(seen))})
+	if draft.Status != campaign.StatusAudienceValidated || draft.AudienceSnapshotID != job.SnapshotID {
+		t.Fatal("snapshot binding failed")
+	}
+	return job.SnapshotID
 }

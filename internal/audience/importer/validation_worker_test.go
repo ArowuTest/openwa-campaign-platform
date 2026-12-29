@@ -18,7 +18,7 @@ func TestValidationWorkerProcessesImmutableCSVUnderClaimedLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	csv := "msisdn,country,state,lga,age,gender\n08012345678,NG,Lagos,Ikeja,25,F\n"
+	csv := "msisdn,country,state,lga,age,gender\n08012345678,NG,Lagos,Ikeja,25,F\n07700900101,,,,,\n"
 	metadata, err := store.Put(context.Background(), "imports/quarantine/test.csv", strings.NewReader(csv), 1<<20)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +35,10 @@ func TestValidationWorkerProcessesImmutableCSVUnderClaimedLease(t *testing.T) {
 	worker := ValidationWorker{
 		Staging: repository, Store: store,
 		Ingest: &IngestService{Repository: repository, BatchSize: 10},
-		Options: PreviewOptions{Protector: protector, MaxRows: 1000, GeographyValidator: func(country, state, lga string) error {
+		Options: PreviewOptions{DefaultCountryISO2: "GH", Protector: protector, MaxRows: 1000, GeographyValidator: func(country, state, lga string) error {
+			if country == "GB" && state == "" && lga == "" {
+				return nil
+			}
 			if country != "NG" || state != "Lagos" || lga != "Ikeja" {
 				return errors.New("unexpected geography")
 			}
@@ -45,7 +48,7 @@ func TestValidationWorkerProcessesImmutableCSVUnderClaimedLease(t *testing.T) {
 	work := ValidationWork{
 		ImportID: "import-1", ObjectKey: metadata.Key, OriginalFilename: "audience.csv",
 		DetectedMediaType: "text/csv", FileSHA256: metadata.SHA256, ByteSize: metadata.Size,
-		DefaultCountryISO2: "NG", Mapping: json.RawMessage(`{"msisdn":"msisdn","country":"country","state":"state","lga":"lga","age":"age","gender":"gender"}`),
+		DefaultCountryISO2: "GB", Mapping: json.RawMessage(`{"msisdn":"msisdn","country":"country","state":"state","lga":"lga","age":"age","gender":"gender"}`),
 		Lease: lease,
 	}
 	if err := worker.process(context.Background(), work); err != nil {
@@ -54,7 +57,7 @@ func TestValidationWorkerProcessesImmutableCSVUnderClaimedLease(t *testing.T) {
 	if repository.status["import-1"] != "PREVIEW_READY" {
 		t.Fatalf("unexpected import status %q", repository.status["import-1"])
 	}
-	if repository.results["import-1"].ValidRows != 1 {
+	if repository.results["import-1"].ValidRows != 2 {
 		t.Fatalf("unexpected result: %#v", repository.results["import-1"])
 	}
 	for _, candidate := range repository.imports["import-1"] {

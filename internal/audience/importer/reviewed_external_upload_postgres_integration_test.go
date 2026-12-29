@@ -67,7 +67,7 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	reviewService := consent.NewService(&postgresrepo.ConsentRepository{DB: db}).WithOrganisationReader(orgs)
 	digest := sha256.Sum256([]byte("Harmless independently reviewed synthetic consent evidence"))
 	draft, err := reviewService.Create(ctx, consent.CreateInput{
-		OrganisationID: org, Scope: consent.ReviewScopeSource, SourceSystem: "client-secure-export", Name: "Reviewed upload QA", PurposeDescription: "Synthetic notifications", PurposeCode: "QA_PROMO", Channel: "WHATSAPP", ConsentSource: "Synthetic registration", CollectionMethod: "Explicit opt-in", ControllerRole: "Controller", WordingVersion: "v1", ExactConsentWording: "I agree to receive synthetic test notifications.", PrivacyNoticeVersion: "v1", PermittedMessageCategory: "Synthetic notifications", PermittedCountries: []string{"NG"}, PrivacyNoticeReviewed: true, OptOutProcessReviewed: true, SampleRecordsReviewed: true, SampleReviewNotes: "Reviewed synthetic records without identifiers.", ExternalEvidenceReferences: []consent.ExternalEvidenceReference{{Reference: "synthetic-proof.txt", SHA256Checksum: hex.EncodeToString(digest[:])}}, CreatedBy: maker,
+		OrganisationID: org, Scope: consent.ReviewScopeSource, SourceSystem: "client-secure-export", Name: "Reviewed upload QA", PurposeDescription: "Synthetic notifications", PurposeCode: "QA_PROMO", Channel: "WHATSAPP", ConsentSource: "Synthetic registration", CollectionMethod: "Explicit opt-in", ControllerRole: "Controller", WordingVersion: "v1", ExactConsentWording: "I agree to receive synthetic test notifications.", PrivacyNoticeVersion: "v1", PermittedMessageCategory: "Synthetic notifications", PermittedCountries: []string{"GB"}, PrivacyNoticeReviewed: true, OptOutProcessReviewed: true, SampleRecordsReviewed: true, SampleReviewNotes: "Reviewed synthetic records without identifiers.", ExternalEvidenceReferences: []consent.ExternalEvidenceReference{{Reference: "synthetic-proof.txt", SHA256Checksum: hex.EncodeToString(digest[:])}}, CreatedBy: maker,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +103,7 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	uploads := &PostgreSQLUploadSessionRepository{DB: db}
 	service := &UploadSessionService{Repository: uploads, Store: store, PartSize: DefaultUploadPartSize, MaxFileSize: 2 << 30, SessionTTL: 24 * time.Hour, Clock: func() time.Time { return now }}
 	input := validUploadSessionInput()
+	input.DefaultCountryISO2 = "GB"
 	input.OrganisationID, input.ConsentReviewID, input.PurposeID, input.UploadedBy = org, approved.ID, purpose, maker
 	input.ClientRequestID = "reviewed-upload-" + org
 	input.ExpectedBytes = int64(len(payload))
@@ -290,6 +291,7 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `INSERT INTO sender_pools(name,organisation_id,status,max_messages_per_minute,daily_capacity) VALUES($1,$2,'ACTIVE',1,100) RETURNING id::text`, "Offline QA "+org, org).Scan(&pool); err != nil {
 		t.Fatal(err)
 	}
+	var deferredChecks []func()
 	snapshots := map[string]bool{}
 	exec(`INSERT INTO gateway_pools(id,name,provider,engine,adapter_version,status,capabilities,minimum_healthy_nodes,version) VALUES($1::uuid,$2,'OPENWA','BAILEYS','0.13.0','ACTIVE','["SEND_TEXT"]'::jsonb,1,1)`, pool, "qa-gateway-"+pool)
 	exec(`INSERT INTO provider_capability_definitions(id,provider,channel,engine,adapter_version,capabilities,status,effective_from,version,created_by,approved_by,reason,created_at,updated_at) SELECT gen_random_uuid(),'OPENWA','WHATSAPP','BAILEYS','0.13.0',ARRAY['SEND_TEXT'],'ACTIVE',$1,1,$2::uuid,$3::uuid,'offline QA only',$1,$1 WHERE NOT EXISTS (SELECT 1 FROM provider_capability_definitions WHERE provider='OPENWA' AND engine='BAILEYS' AND status='ACTIVE')`, now.Add(-time.Hour), maker, checker)
@@ -300,7 +302,8 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 		}
 		sizes = append(sizes, len(part))
 		group := f.Group{Join: f.JoinAnd, Rules: []f.Rule{{DefinitionCode: f.ImportCohortCode, Operator: f.OperatorEquals, Values: []any{fmt.Sprintf("%s/%d/2", batch.ID, i)}}}}
-		snapshot := freezeReviewedGroup(t, ctx, db, cohort.NewExecutionService(compiler, &cohort.PostgreSQLQueryRepository{DB: db}), eligibility, group, part, approved.ID, maker, checker, pool, i)
+		snapshot, afterRevoke := freezeReviewedGroup(t, ctx, db, cohort.NewExecutionService(compiler, &cohort.PostgreSQLQueryRepository{DB: db}), eligibility, group, part, approved.ID, maker, checker, pool, i)
+		deferredChecks = append(deferredChecks, afterRevoke)
 		if snapshots[snapshot] {
 			t.Fatal("shared snapshot")
 		}
@@ -320,6 +323,9 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	if err != nil || revoked.Status != consent.StatusRevoked {
 		t.Fatalf("revoke=%v", err)
 	}
+	for _, check := range deferredChecks {
+		check()
+	}
 	replay, err = merger.Merge(ctx, batch.ID, mergeAt)
 	if err != nil || replay != result {
 		t.Fatalf("historical merge replay after revocation changed: %+v %v", replay, err)
@@ -327,12 +333,14 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	t.Log("34 source rows; 32 valid; 1 duplicate; 1 invalid; 32 unique contacts and consent grants; reconciled; no provider")
 }
 
-func freezeReviewedGroup(t *testing.T, ctx context.Context, db *sql.DB, execution *cohort.ExecutionService, eligibility cohort.EligibilityContext, group f.Group, want map[string]bool, review, maker, checker, pool string, part int) string {
+func freezeReviewedGroup(t *testing.T, ctx context.Context, db *sql.DB, execution *cohort.ExecutionService, eligibility cohort.EligibilityContext, group f.Group, want map[string]bool, review, maker, checker, pool string, part int) (string, func()) {
 	t.Helper()
 	policies := &organisation.PolicyAdministration{Store: &postgresrepo.OrganisationPolicyRepository{DB: db}}
 	reviews := consent.NewService(&postgresrepo.ConsentRepository{DB: db})
-	service := campaign.NewService(&postgresrepo.CampaignRepository{DB: db}).WithOrganisationReader(organisation.NewService(&postgresrepo.OrganisationRepository{DB: db})).WithOrganisationPolicies(policies).WithConsentReviews(reviews).WithProviderCapabilities(&provider.Service{Store: &provider.PostgreSQLStore{DB: db}}).WithGatewayPools(&sender.GatewayPoolService{Store: &sender.PostgreSQLGovernanceStore{DB: db}})
-	draft, err := service.Create(ctx, campaign.CreateInput{OrganisationID: eligibility.OrganisationID, Name: fmt.Sprintf("QA cohort %d", part), PurposeID: eligibility.PurposeID, ConsentReviewID: review, MaximumUniqueRecipients: int64(len(want)), CreatedBy: maker, Timezone: "UTC", Transport: campaign.TransportSelection{Channel: "WHATSAPP", Provider: "OPENWA", Engine: "BAILEYS", RoutingMode: "SENDER_POOL", GatewayPoolID: pool, SenderPoolID: pool, AdapterVersion: "0.13.0", RequiredCapabilities: []string{"SEND_TEXT"}, FallbackMode: "NONE", RoutingPolicyVersion: "r1", CapacityEvidenceVersion: "c1"}})
+	service := campaign.NewService(&postgresrepo.CampaignRepository{DB: db}).WithOrganisationReader(organisation.NewService(&postgresrepo.OrganisationRepository{DB: db})).WithOrganisationPolicies(policies).WithConsentReviews(reviews).WithConsentReviewReader(reviews).WithConsentPurposeReader(&consent.PurposeService{Repository: &postgresrepo.ConsentPurposeRepository{DB: db}}).WithProviderCapabilities(&provider.Service{Store: &provider.PostgreSQLStore{DB: db}}).WithGatewayPools(&sender.GatewayPoolService{Store: &sender.PostgreSQLGovernanceStore{DB: db}})
+	start := eligibility.AsOf
+	deadline := start.Add(time.Hour)
+	draft, err := service.Create(ctx, campaign.CreateInput{RequestedStartAt: &start, CompletionDeadlineAt: &deadline, OrganisationID: eligibility.OrganisationID, Name: fmt.Sprintf("QA cohort %d", part), PurposeID: eligibility.PurposeID, ConsentReviewID: review, MaximumUniqueRecipients: int64(len(want)), CreatedBy: maker, Timezone: "UTC", Transport: campaign.TransportSelection{Channel: "WHATSAPP", Provider: "OPENWA", Engine: "BAILEYS", RoutingMode: "SENDER_POOL", GatewayPoolID: pool, SenderPoolID: pool, AdapterVersion: "0.13.0", RequiredCapabilities: []string{"SEND_TEXT"}, FallbackMode: "NONE", RoutingPolicyVersion: "r1", CapacityEvidenceVersion: "c1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,5 +416,6 @@ func freezeReviewedGroup(t *testing.T, ctx context.Context, db *sql.DB, executio
 	if draft.Status != campaign.StatusAudienceValidated || draft.AudienceSnapshotID != job.SnapshotID {
 		t.Fatal("snapshot binding failed")
 	}
-	return job.SnapshotID
+	approveReviewedCampaign(t, ctx, db, service, &draft, maker, checker, transition)
+	return job.SnapshotID, simulateReviewedDispatch(t, ctx, db, service, draft, seen)
 }

@@ -161,6 +161,8 @@ func main() {
 		WithOrganisationPolicies(campaignPolicies).
 		WithCommercialApprovals(campaignCommercial).
 		WithConsentReviews(campaignReviews).
+		WithConsentPurposeReader(&consent.PurposeService{Repository: &postgresrepo.ConsentPurposeRepository{DB: db}}).
+		WithConsentReviewReader(campaignReviews).
 		WithProviderCapabilities(campaignProviders).
 		WithGatewayPools(campaignGatewayPools)
 	executionStore := &execution.PostgreSQLStore{DB: db}

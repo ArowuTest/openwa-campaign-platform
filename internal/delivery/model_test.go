@@ -238,3 +238,15 @@ func TestLastEventAtDoesNotMoveBackwardsForIgnoredLateEvent(t *testing.T) {
 		t.Fatalf("last event occurrence regressed: %+v", late.LastEventAt)
 	}
 }
+
+func TestPreSendExclusionPreservesReason(t *testing.T) {
+	for _, kind := range []EventType{EventSuppressed, EventCancelled} {
+		r := Recipient{Status: StatusAuthorised}
+		e := event("offline-exclusion-123", kind, time.Now().UTC())
+		e.ErrorCode = "CONSENT_REVIEW_INVALID"
+		got, changed, err := Apply(r, e)
+		if err != nil || !changed || got.LastErrorCode != e.ErrorCode || got.AttemptCount != 0 {
+			t.Fatalf("%s: %+v %v", kind, got, err)
+		}
+	}
+}

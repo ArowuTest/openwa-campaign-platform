@@ -4,10 +4,18 @@ The PostgreSQL repositories enforce the same persisted consent basis on new uplo
 
 No new purpose, grant or recipient is created by a historical exact replay. A previously completed merge can return its committed result even after review revocation retires the purpose. A new merge still requires current authority. A resumed previously admitted upload can hold quarantined bytes, but finalised import creation checks current authority before creating a new import; this change does not revoke already issued object-store targets or stop every in-flight byte transfer.
 
-This is a narrow source/identity correction, not full CRV-004 closure. Country-level, partner-use and campaign-specific scope enforcement through every downstream path and final dispatch remain to be reconciled. The system does not infer authorisation from an operator-entered source name or a checksum; independent review and actual evidence remain necessary.
+CRV-004 remains partial. Campaign approvals and dispatch check the linked purpose, wording and review. Dispatch also checks restricted countries against the stored contact country, campaign scope and completed source import evidence. A partner listing does not authorise another organisation to use the review. Campaigns have no separate partner identity for evaluating delegated use.
 
 ## Evidence
 
 The optional joined test in `internal/audience/importer/reviewed_external_upload_postgres_integration_test.go` uses the dedicated loopback migrated QA database and the existing 34-row synthetic CSV fixture. It demonstrates denial of mismatched and missing source at new session creation, denial of inconsistent review/source or purpose and expiry boundary at approval, refusal of inconsistent scope/evidence at merge, 32 valid contacts and grants, reconciliation, and two disjoint stable groups compiled from the same import. Group sizes vary with the generated contact identities; their union must equal all 32 eligible contacts, with no overlap. It then withdraws the review and reads the historical merge result without creating new grants. The regression uses isolated fault injection, synthetic service actors and a simulated clean scanner unless the dedicated real-engine test environment is explicitly configured.
 
-The browser maker/checker handoff, actual upload worker runtime, official malware signatures, joined campaign snapshots, simulated dispatch and live-provider certification are distinct acceptance gates. Do not deploy or send to real recipients based on this evidence.
+## Campaign release and offline dispatch
+
+Run `TestPostgreSQLReviewedExternalEvidenceUploadMerge` with `POSTGRES_REVIEWED_UPLOAD_DATABASE_URL` pointing to the isolated migrated database `openwa_reviewed_upload_20261213` on 127.0.0.1 port 55893. Keep external workers disconnected. Use a separate database for dispatch tests that install their own active provider definitions.
+
+The test assigns GB to the synthetic upload and permits GB on the review. This exercises an import default that differs from the worker default of NG. An explicit CSV country takes precedence, then the stored upload default, then the worker fallback. A country field does not verify residence.
+
+Each campaign freezes its own members and passes independent message, commercial and final approval. The test rejects self-approval and excess entitlement. It releases the same snapshot twice and checks that the second release adds no recipients or outbox rows. Each outbox event is published twice to an in-memory queue and each job is handled twice. The PostgreSQL ledger must show 30 single acceptances across both campaigns. One recipient per campaign waits until the consent review is revoked. Both must record CONSENT_REVIEW_INVALID with zero attempts.
+
+Routing, capacity, controlled test evidence, payment, message transport and gateway responses are synthetic. The pilot admission evaluator, publisher, handler, final eligibility query and delivery ledger run locally. The test leases only its own outbox records. It does not exercise a live queue worker, authenticated browser roles, official malware signatures or a real provider.

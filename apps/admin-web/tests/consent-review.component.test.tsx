@@ -283,3 +283,48 @@ test('independent reviewer denial shows an actionable message without exposing a
   expect(screen.getByText(/qa-checker-required/)).toBeTruthy();
   expect(screen.queryByText(/private diagnostic/)).toBeNull();
 });
+
+test('checker sees local expiry errors, server rejection and confirmation beside the decision', async () => {
+  auth.session = { id: 'checker', sessionId: 'session-b', permissions: ['consent.read', 'consent.review'] };
+  let current = review({ status: 'PENDING_REVIEW', submittedBy: 'maker', version: 2 });
+  let posts = 0;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = String(input);
+    if (path.includes('/consent-reviews?')) return Response.json({ items: [current], count: 1, hasMore: false });
+    if (path.endsWith('/decision') && init.method === 'POST') {
+      posts++;
+      if (posts === 1) return Response.json({
+        error: 'CONSENT_DECISION_INVALID', details: { fields: { expiresAt: 'expired' } }, requestId: 'expiry-test'
+      }, { status: 422 });
+      current = review({ status: 'APPROVED', version: 3 });
+    }
+    return Response.json(current);
+  });
+  render(<ConsentReviewManager initialReviewId="review-1" />);
+  await screen.findByText('Independent checker decision');
+  expect(screen.queryByText('Create draft review')).toBeNull();
+  const field = screen.getByLabelText('Approval expiry (operator local time)');
+  const action = screen.getByRole('button', { name: 'Record approval' });
+  const reason = screen.getByLabelText('Decision reason') as HTMLTextAreaElement;
+  fireEvent.change(reason, { target: { value: 'Checked synthetic evidence' } });
+  fireEvent.change(field, { target: { value: '2000-01-01T12:00' } });
+  fireEvent.click(action);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Approval not recorded');
+  expect(alert.closest('article')).toBe(action.closest('article'));
+  expect(document.activeElement).toBe(alert);
+  expect(posts).toBe(0);
+  fireEvent.change(field, { target: { value: '2099-01-01T12:00' } });
+  fireEvent.click(action);
+  const denied = await screen.findByText(/Enter a future approval expiry date.*expiry-test/);
+  expect(denied.getAttribute('role')).toBe('alert');
+  expect(document.activeElement).toBe(denied);
+  expect(reason.value).toBe('Checked synthetic evidence');
+  fireEvent.change(field, { target: { value: '2099-02-01T12:00' } });
+  fireEvent.click(action);
+  const success = await screen.findByText('Approval recorded for Festival consent (version 3).');
+  expect(success.getAttribute('role')).toBe('status');
+  expect(document.activeElement).toBe(success);
+  expect(screen.queryByText('Record approval')).toBeNull();
+  expect(posts).toBe(2);
+});

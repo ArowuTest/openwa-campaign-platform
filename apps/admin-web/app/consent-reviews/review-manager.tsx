@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 
 import { StatusBadge } from '../../components/status-badge';
 import { useAuth } from '../../components/auth-provider';
@@ -241,6 +241,11 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
     ? <small className="field-error" role="alert">{formErrors[name]}</small> : null;
   const [state, setState] = useState<'loading' | 'idle' | 'saving' | 'error'>('loading');
   const [submitReason, setSubmitReason] = useState('');
+  const [feedback, setFeedback] = useState<{ id: string; error: boolean; text: string }>();
+  const feedbackNode = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (feedback) feedbackNode.current?.focus();
+  }, [feedback]);
   const [decision, setDecision] = useState<'APPROVED' | 'REJECTED'>('APPROVED');
   const [approvedWithRestrictions, setApprovedWithRestrictions] = useState(false);
   const [expiresAt, setExpiresAt] = useState('');
@@ -319,6 +324,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
   }, [initialReviewId]);
 
   async function selectReview(item: ConsentReview) {
+    setFeedback(undefined);
     setMessage('');
     setFormErrors({});
     setFormFailed(false);
@@ -456,21 +462,24 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
   }
 
   async function decideReview() {
-    if (!selected || !canReview || selected.status !== 'PENDING_REVIEW') return;
+    if (!selected || !canReview || selected.status !== 'PENDING_REVIEW' || state === 'saving') return;
+    const fail = (text: string) => setFeedback({ id: selected.id, error: true, text });
     const reason = decisionReason.trim();
     if (reason.length < 5) {
-      setMessage('Enter a meaningful decision reason (at least 5 characters).');
+      fail('Enter a meaningful decision reason (at least 5 characters).');
       return;
     }
-    const expiry = decision === 'APPROVED' ? dateTimeAsISO(expiresAt) : undefined;
-    if (decision === 'APPROVED' && !expiry) {
-      setMessage('An approval requires a future expiry date.');
+    const approving = decision === 'APPROVED';
+    if (approving && !(Date.parse(expiresAt) > Date.now())) {
+      fail('Approval not recorded. Choose an expiry date and time later than the current local time.');
       return;
     }
+    const expiry = approving ? dateTimeAsISO(expiresAt) : undefined;
     if (decision === 'APPROVED' && approvedWithRestrictions && !selected.restrictions?.trim()) {
-      setMessage('Approved with restrictions requires restrictions recorded on the review.');
+      fail('Approved with restrictions requires restrictions recorded on the review.');
       return;
     }
+    setFeedback(undefined);
     setState('saving');
     setMessage('');
     try {
@@ -480,7 +489,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
           decision,
           approvedWithRestrictions: decision === 'APPROVED' && approvedWithRestrictions,
           expiresAt: expiry,
-          nextReviewAt: dateTimeAsISO(nextReviewAt),
+          nextReviewAt: approving ? dateTimeAsISO(nextReviewAt) : undefined,
           reason,
           expectedVersion: selected.version
         })
@@ -489,10 +498,10 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
       setDecisionReason('');
       setExpiresAt('');
       setNextReviewAt('');
-      setMessage('Decision recorded with the server-side maker/checker and version checks.');
+      setFeedback({ id: value.id, error: false, text: (approving ? 'Approval' : 'Rejection') + ' recorded for ' + value.name + ' (version ' + value.version + ').' });
       await load();
     } catch (error) {
-      setMessage(errorMessage(error, 'Consent review decision could not be recorded'));
+      fail(errorMessage(error, 'Decision could not be confirmed. Reload the review to check its status before retrying.'));
     } finally {
       setState('idle');
     }
@@ -500,6 +509,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
 
   async function revokeReview() {
     if (!selected || !canReview || selected.status !== 'APPROVED') return;
+    setFeedback(undefined);
     const reason = revokeReason.trim();
     if (reason.length < 8) {
       setMessage('Enter a revocation reason (at least 8 characters).');
@@ -546,7 +556,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
               <tbody>
                 {items.map((item) => (
                   <tr key={item.id} className={selected?.id === item.id ? 'selected-row' : undefined}>
-                    <td><button type="button" className="table-link" onClick={() => void selectReview(item)}><strong>{item.name}</strong></button><small>{item.organisationId}</small></td>
+                    <td><button type="button" className="table-link" disabled={state === 'saving'} onClick={() => void selectReview(item)}><strong>{item.name}</strong></button><small>{item.organisationId}</small></td>
                     <td>{item.scope || 'ORGANISATION'}<small>{item.sourceSystem || item.campaignId || ''}</small></td>
                     <td>{item.purposeDescription}<small>{item.permittedMessageCategory || ''}</small></td>
                     <td><StatusBadge status={item.status} /></td>
@@ -560,8 +570,8 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
         ) : null}
       </section>
 
-      <section className="grid grid-2">
-        <form
+      <section className={canWrite ? 'grid grid-2' : 'grid'}>
+        {canWrite && <form
           key={revisionSource ? 'revision:' + revisionSource.id + ':' + revisionSource.version : 'new-review'}
           className="card form-stack"
           onSubmit={create}
@@ -630,7 +640,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
             <button className="primary" disabled={state === 'saving' || !canWrite || (canChooseOrganisation && !revisionSource && (organisationLoad !== 'ready' || organisations.length === 0))}>{state === 'saving' ? 'Saving…' : revisionSource ? 'Create corrected draft' : 'Create draft review'}</button>
             {revisionSource ? <button type="button" className="secondary" disabled={state === 'saving'} onClick={() => { setRevisionSource(null); setScope('ORGANISATION'); setMessage('Draft revision cancelled.'); }}>Cancel revision</button> : null}
           </div>
-        </form>
+        </form>}
 
         <article className="card form-stack">
           <div className="section-heading">
@@ -679,7 +689,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
               ) : null}
 
               {selected.status === 'PENDING_REVIEW' ? (
-                <fieldset>
+                <fieldset disabled={state === 'saving'} onChange={() => setFeedback(undefined)}>
                   <legend>Independent checker decision</legend>
                   <p className="muted">The server rejects a decision by the creator or submitting maker, and requires the current review version.</p>
                   <label>Decision<select value={decision} onChange={(event) => setDecision(event.target.value as 'APPROVED' | 'REJECTED')} disabled={!canReview}><option value="APPROVED">Approve</option><option value="REJECTED">Reject</option></select></label>
@@ -687,9 +697,16 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
                   {decision === 'APPROVED' ? <label className="check"><input type="checkbox" checked={approvedWithRestrictions} onChange={(event) => setApprovedWithRestrictions(event.target.checked)} disabled={!canReview} /> Approve with recorded restrictions</label> : null}
                   {decision === 'APPROVED' ? <label>Next review at (optional)<input type="datetime-local" value={nextReviewAt} onChange={(event) => setNextReviewAt(event.target.value)} disabled={!canReview} /></label> : null}
                   <label>Decision reason<textarea rows={3} value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} disabled={!canReview} /></label>
-                  <button type="button" className="primary" disabled={!canReview || state === 'saving' || decisionReason.trim().length < 5 || (decision === 'APPROVED' && !expiresAt)} onClick={() => void decideReview()}>{decision === 'APPROVED' ? 'Record approval' : 'Record rejection'}</button>
+                  <button type="button" className="primary" disabled={!canReview || state === 'saving'} onClick={() => void decideReview()}>{state === 'saving' ? 'Recording decision...' : decision === 'APPROVED' ? 'Record approval' : 'Record rejection'}</button>
                 </fieldset>
               ) : null}
+
+              {feedback?.id === selected.id && (
+                <div ref={feedbackNode} tabIndex={-1} role={feedback.error ? 'alert' : 'status'}
+                  className={feedback.error ? 'alert alert-danger' : 'alert alert-information'}>
+                  {feedback.text}
+                </div>
+              )}
 
               {selected.status === 'APPROVED' ? (
                 <fieldset>

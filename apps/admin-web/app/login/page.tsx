@@ -27,6 +27,7 @@ export default function LoginPage() {
   const router = useRouter();
   const { status, session, refresh } = useAuth();
   const [email, setEmail] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
@@ -41,6 +42,7 @@ export default function LoginPage() {
     event.preventDefault();
     if (submitting) return;
     const returnTo = currentReturnPath();
+    setShowPassword(false);
     setSubmitting(true);
     setError(undefined);
     try {
@@ -79,9 +81,14 @@ export default function LoginPage() {
       {error ? <div className="alert alert-danger" role="alert">{error}</div> : null}
       <form className="form-stack" onSubmit={submit}>
         <label>Email<input type="email" name="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
-        <label>Password<input type="password" name="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
+        <label>Password<input type={showPassword ? "text" : "password"} spellCheck={false} autoCapitalize="none" name="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
+        <label className="check"><input type="checkbox" checked={showPassword} disabled={submitting} onChange={(event) => setShowPassword(event.target.checked)} /> Show password</label>
         <button className="primary auth-submit" type="submit" disabled={submitting}>{submitting ? 'Verifying…' : 'Continue securely'}</button>
       </form>
+      <details>
+        <summary>Forgot your password?</summary>
+        <p>Ask your administrator to reset your credentials. This replaces your authenticator setup too. Use the temporary password to sign in and the new setup key in your authenticator app.</p>
+      </details>
       <div className="auth-footnote">Activity is attributable to your operator identity and may be audited.</div>
     </section>
   );

@@ -130,6 +130,7 @@ function UserManagerGeneration() {
 
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [visiblePassword, setVisiblePassword] = useState<'provision' | 'reset' | null>(null);
   const [temporaryPassword, setTemporaryPassword] = useState('');
   const [createRoles, setCreateRoles] = useState<string[]>([]);
   const [createReason, setCreateReason] = useState('');
@@ -191,6 +192,7 @@ function UserManagerGeneration() {
     setEditMFARequired(user.mfaRequired);
     setEditRoles([...user.roleCodes].sort());
     setEditReason('');
+    setVisiblePassword(null);
     setResetPassword('');
     setResetReason('');
     setSecurityReason('');
@@ -201,6 +203,7 @@ function UserManagerGeneration() {
   async function provision(event: FormEvent) {
     event.preventDefault();
     if (!canAdminister || createRoles.length === 0 || createReason.trim().length < 5 || temporaryPassword.length < 20) return;
+    setVisiblePassword(null);
     setBusy('provision');
     setMessage('');
     setOneTimeSecret(undefined);
@@ -272,6 +275,7 @@ function UserManagerGeneration() {
 
   async function resetCredentials() {
     if (!selected || !canAdminister || resetPassword.length < 20 || resetReason.trim().length < 5) return;
+    setVisiblePassword(null);
     setBusy('reset');
     setMessage('');
     setOneTimeSecret(undefined);
@@ -415,8 +419,9 @@ function UserManagerGeneration() {
           <input id="provision-display-name" aria-describedby="provision-display-name-hint" value={displayName} onChange={(event) => setDisplayName(event.target.value)} minLength={2} maxLength={200} required disabled={!canAdminister} />
           <small id="provision-display-name-hint">Use the operator&apos;s individual name, 2 to 200 characters.</small>
           <label htmlFor="provision-password">Temporary password</label>
-          <input id="provision-password" aria-describedby="provision-password-hint" type="password" value={temporaryPassword} onChange={(event) => setTemporaryPassword(event.target.value)} minLength={20} autoComplete="new-password" required disabled={!canAdminister} />
-          <small id="provision-password-hint">At least 20 characters. This temporary password is cleared from the form after successful provisioning.</small>
+          <input id="provision-password" aria-describedby="provision-password-hint" type={visiblePassword === "provision" ? "text" : "password"} autoCapitalize="none" spellCheck={false} value={temporaryPassword} onChange={(event) => setTemporaryPassword(event.target.value)} minLength={20} autoComplete="new-password" required disabled={!canAdminister} />
+          <label className="check"><input type="checkbox" checked={visiblePassword === 'provision'} disabled={!canAdminister || busy !== ''} onChange={(event) => setVisiblePassword(event.target.checked ? 'provision' : null)} /> Show temporary password</label>
+          <small id="provision-password-hint">At least 20 characters. Save this password before submitting. The MFA setup key shown afterwards is only for the authenticator app.</small>
           <RoleChecklist roles={roles} selected={createRoles} onToggle={(code) => setCreateRoles((current) => toggle(current, code))} disabled={!canAdminister} />
           <label htmlFor="provision-reason">Provisioning reason</label>
           <textarea id="provision-reason" aria-describedby="provision-reason-hint" value={createReason} onChange={(event) => setCreateReason(event.target.value)} minLength={5} maxLength={1000} required disabled={!canAdminister} />
@@ -458,8 +463,9 @@ function UserManagerGeneration() {
                 <legend>Credential recovery</legend>
                 <p className="muted">Resetting credentials creates a new one-time MFA secret and revokes active sessions.</p>
                 <label htmlFor="reset-password">New temporary password</label>
-                <input id="reset-password" aria-describedby="reset-password-hint" type="password" value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} minLength={20} autoComplete="new-password" disabled={!canAdminister} />
-                <small id="reset-password-hint">At least 20 characters. Successful reset revokes active sessions and returns a new one-time MFA enrolment secret.</small>
+                <input id="reset-password" aria-describedby="reset-password-hint" type={visiblePassword === "reset" ? "text" : "password"} autoCapitalize="none" spellCheck={false} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} minLength={20} autoComplete="new-password" disabled={!canAdminister} />
+                <label className="check"><input type="checkbox" checked={visiblePassword === 'reset'} disabled={!canAdminister || busy !== ''} onChange={(event) => setVisiblePassword(event.target.checked ? 'reset' : null)} /> Show new temporary password</label>
+          <small id="reset-password-hint">At least 20 characters. Successful reset revokes active sessions and returns a new one-time MFA enrolment secret.</small>
                 <label htmlFor="reset-reason">Credential reset reason</label>
                 <textarea id="reset-reason" aria-describedby="reset-reason-hint" value={resetReason} onChange={(event) => setResetReason(event.target.value)} minLength={5} maxLength={1000} disabled={!canAdminister} />
                 <small id="reset-reason-hint">Required audit reason, 5 to 1,000 characters.</small>

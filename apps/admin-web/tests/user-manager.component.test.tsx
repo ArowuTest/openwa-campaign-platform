@@ -78,9 +78,13 @@ test('loads the server role catalogue and provisions a named user without persis
   fireEvent.change(view.getByLabelText('Email'), { target: { value: 'finance@example.test' } });
   fireEvent.change(view.getByLabelText('Display name'), { target: { value: 'Finance Operator' } });
   fireEvent.change(view.getByLabelText('Temporary password'), { target: { value: 'temporary-password-long-enough' } });
+  expect(password.getAttribute('type')).toBe('password');
+  fireEvent.click(view.getByLabelText('Show temporary password'));
+  expect(password.getAttribute('type')).toBe('text');
   fireEvent.click(view.getByLabelText('Finance user'));
   fireEvent.change(view.getByLabelText('Provisioning reason'), { target: { value: 'Approved finance operations onboarding' } });
   fireEvent.click(view.getByRole('button', { name: 'Provision user' }));
+  expect(password.getAttribute('type')).toBe('password');
 
   expect((await screen.findByLabelText('One-time MFA enrolment secret')).textContent).toBe('JBSWY3DPEHPK3PXP');
   expect(await screen.findByText(/Internal user provisioned/)).toBeTruthy();

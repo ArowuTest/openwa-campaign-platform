@@ -68,6 +68,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       await logout();
       router.replace('/login');
     } catch {
+      return;
+    } finally {
       setSigningOut(false);
     }
   }

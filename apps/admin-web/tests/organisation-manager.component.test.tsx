@@ -2,11 +2,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, test, vi } from 'vitest';
 import { OrganisationManager } from '../app/organisations/organisation-manager';
 
+const access = vi.hoisted(() => ({ readOnly: false }));
 vi.mock('../components/auth-provider', () => ({
-  useAuth: () => ({ session: { id: 'operator', sessionId: 'session', permissions: ['organisation.read', 'organisation.write', 'organisation.approve'] } })
+  useAuth: () => ({ session: { id: 'operator', sessionId: 'session', permissions: access.readOnly ? ['organisation.read'] : ['organisation.read', 'organisation.write', 'organisation.approve'] } })
 }));
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { access.readOnly = false; cleanup(); vi.unstubAllGlobals(); });
 
 test('loads cursor-paginated organisations and edits the selected record with expected version', async () => {
   const calls: Array<{ path: string; init: RequestInit }> = [];
@@ -87,4 +88,20 @@ test('a governed organisation edit deep link loads the exact record without scan
   await waitFor(()=>expect((screen.getAllByLabelText('Legal name')[1] as HTMLInputElement).value).toBe('Alpha Limited'));
   expect(paths).toContain('/v1/organisations/'+orgId);
   expect(paths).toHaveLength(2);
+});
+
+test('read-only reviewers see organisation records without mutation controls', async () => {
+  access.readOnly = true;
+  const item = { id: 'org-1', legalName: 'Example', status: 'ACTIVE', version: 1 };
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => Response.json(
+    String(input).includes('/organisations?') ? { items: [item], count: 1, hasMore: false } : item
+  ));
+  render(<OrganisationManager />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Example' }));
+  expect(screen.getByText('1 organisation')).toBeTruthy();
+  expect(screen.queryByText('Create organisation')).toBeNull();
+  expect((await screen.findByLabelText('Legal name') as HTMLInputElement).disabled).toBe(true);
+  expect(screen.queryByLabelText('Change reason')).toBeNull();
+  expect(screen.queryByText('Save organisation')).toBeNull();
+  expect(screen.queryByText('Governance status')).toBeNull();
 });

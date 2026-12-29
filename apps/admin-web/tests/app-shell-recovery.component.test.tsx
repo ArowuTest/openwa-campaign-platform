@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { ComponentPropsWithoutRef } from 'react';
 import { AppShell } from '../components/app-shell';
@@ -69,4 +69,21 @@ test('authenticated user lacking the required permission still redirects to acce
   };
   render(<AppShell><p>Restricted page content</p></AppShell>);
   await waitFor(() => expect(state.replace).toHaveBeenCalledWith('/access-denied?permission=identity.admin'));
+});
+
+test('sign out remains available when a different operator signs in without a reload', async () => {
+  state.status = 'authenticated';
+  state.session = { id: 'first', sessionId: 'one', email: 'first@example.test', displayName: 'First', permissions: ['campaign.read'] };
+  state.logout.mockResolvedValueOnce(undefined);
+  const view = render(<AppShell>Work</AppShell>);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Sign out' })[0]);
+  await waitFor(() => expect(state.replace).toHaveBeenCalledWith('/login'));
+  state.path = '/login';
+  view.rerender(<AppShell>Login</AppShell>);
+  state.session = { id: 'second', sessionId: 'two', email: 'second@example.test', displayName: 'Second', permissions: ['organisation.read'] };
+  state.path = '/organisations';
+  view.rerender(<AppShell>Register</AppShell>);
+  const buttons = screen.getAllByRole('button', { name: 'Sign out' });
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) expect((button as HTMLButtonElement).disabled).toBe(false);
 });

@@ -23,11 +23,12 @@ var (
 )
 
 type LoginResult struct {
-	MFARequired    bool      `json:"mfaRequired"`
-	ChallengeToken string    `json:"challengeToken,omitempty"`
-	SessionToken   string    `json:"sessionToken,omitempty"`
-	CSRFToken      string    `json:"csrfToken,omitempty"`
-	ExpiresAt      time.Time `json:"expiresAt,omitempty"`
+	Setup          *SetupChallenge `json:"setup,omitempty"`
+	MFARequired    bool            `json:"mfaRequired"`
+	ChallengeToken string          `json:"challengeToken,omitempty"`
+	SessionToken   string          `json:"sessionToken,omitempty"`
+	CSRFToken      string          `json:"csrfToken,omitempty"`
+	ExpiresAt      time.Time       `json:"expiresAt,omitempty"`
 }
 
 type Session struct {
@@ -115,12 +116,15 @@ func (s *Service) LoginWithContext(ctx context.Context, email, password string, 
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	now := s.clock().UTC()
-	if user.Status != StatusActive {
+	if user.Status != StatusActive && !(user.Status == StatusInvited && user.SetupExpiresAt != nil) {
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if user.LockedUntil != nil && user.LockedUntil.After(now) {
 		s.recordEvent(ctx, EventAccountLocked, user.ID, attempt, nil)
 		return LoginResult{}, ErrAccountLocked
+	}
+	if user.SetupExpiresAt != nil {
+		return s.beginSetup(ctx, user, now)
 	}
 	user.FailedLoginCount = 0
 	user.LockedUntil = nil
@@ -150,7 +154,7 @@ func (s *Service) VerifyMFAWithContext(ctx context.Context, challengeToken, code
 		return LoginResult{}, ErrInvalidMFA
 	}
 	user, err := s.users.ByID(ctx, item.UserID)
-	if err != nil || !VerifyTOTP(user.TOTPSecret, strings.TrimSpace(code), now) {
+	if err != nil || user.SetupExpiresAt != nil || user.Status != StatusActive || !VerifyTOTP(user.TOTPSecret, strings.TrimSpace(code), now) {
 		s.recordEvent(ctx, EventMFAFailed, item.UserID, attempt, nil)
 		return LoginResult{}, ErrInvalidMFA
 	}
@@ -181,7 +185,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (User, Session
 		return User{}, Session{}, err
 	}
 	user, err := s.users.ByID(ctx, session.UserID)
-	if err != nil || user.Status != StatusActive {
+	if err != nil || user.Status != StatusActive || user.SetupExpiresAt != nil {
 		_ = s.sessions.Revoke(ctx, digest, now, "user unavailable")
 		return User{}, Session{}, ErrSessionNotFound
 	}

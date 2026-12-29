@@ -28,7 +28,7 @@ func (r *IdentityRepository) ByID(ctx context.Context, id string) (identity.User
 
 const identitySelect = `
 SELECT u.id::text,u.email::text,u.display_name,u.status,u.mfa_required,
-       coalesce(c.password_hash,''),c.totp_secret_ciphertext,c.failed_login_count,c.locked_until,u.last_login_at,
+       coalesce(c.password_hash,''),c.totp_secret_ciphertext,c.failed_login_count,c.locked_until,u.last_login_at,c.setup_expires_at,c.setup_digest,c.setup_deadline,
        coalesce(array_agg(DISTINCT p.permission) FILTER (WHERE p.permission IS NOT NULL),'{}'::text[])
 FROM internal_users u
 JOIN internal_user_credentials c ON c.user_id=u.id
@@ -37,7 +37,7 @@ LEFT JOIN roles r ON r.id=ur.role_id
 LEFT JOIN LATERAL unnest(r.permissions) p(permission) ON true`
 
 const identityGroupBy = `
-GROUP BY u.id,u.email,u.display_name,u.status,u.mfa_required,c.password_hash,c.totp_secret_ciphertext,c.failed_login_count,c.locked_until,u.last_login_at`
+GROUP BY u.id,u.email,u.display_name,u.status,u.mfa_required,c.password_hash,c.totp_secret_ciphertext,c.failed_login_count,c.locked_until,u.last_login_at,c.setup_expires_at,c.setup_digest,c.setup_deadline`
 
 func identityQuery(predicate string) string {
 	return identitySelect + "\nWHERE " + predicate + identityGroupBy
@@ -52,7 +52,7 @@ func (r *IdentityRepository) scanUser(row scanner) (identity.User, error) {
 	var encrypted []byte
 	var locked, last sql.NullTime
 	var permissions []string
-	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &status, &u.MFARequired, &u.PasswordHash, &encrypted, &u.FailedLoginCount, &locked, &last, &permissions)
+	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &status, &u.MFARequired, &u.PasswordHash, &encrypted, &u.FailedLoginCount, &locked, &last, &u.SetupExpiresAt, &u.SetupDigest, &u.SetupDeadline, &permissions)
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity.User{}, identity.ErrUserNotFound
 	}

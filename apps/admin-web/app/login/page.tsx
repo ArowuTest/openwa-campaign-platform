@@ -8,7 +8,10 @@ import { APIError, apiRequest } from '../../lib/api';
 import { defaultLandingPath, permissionForPath } from '../../lib/navigation';
 import { hasPermission, safeReturnPath } from '../../lib/session';
 
+import { OperatorSetup, type Setup } from './operator-setup';
+
 type LoginResult = {
+  setup?: Setup;
   mfaRequired: boolean;
   challengeToken?: string;
 };
@@ -26,6 +29,7 @@ function currentReturnPath(): string {
 export default function LoginPage() {
   const router = useRouter();
   const { status, session, refresh } = useAuth();
+  const [setup, setSetup] = useState<Setup>();
   const [email, setEmail] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [password, setPassword] = useState('');
@@ -50,6 +54,13 @@ export default function LoginPage() {
         method: 'POST',
         body: JSON.stringify({ email: email.trim(), password })
       });
+      if (result.setup) {
+        setPassword('');
+        setSubmitting(false);
+        sessionStorage.removeItem('campaign_mfa_challenge');
+        setSetup(result.setup);
+        return;
+      }
       if (result.mfaRequired) {
         if (!result.challengeToken) throw new Error('The MFA challenge was not returned.');
         sessionStorage.setItem('campaign_mfa_challenge', result.challengeToken);
@@ -70,6 +81,12 @@ export default function LoginPage() {
     }
   }
 
+  if (setup) return <OperatorSetup email={email.trim()} setup={setup} cancel={() => setSetup(undefined)} complete={async () => {
+    const next = await refresh();
+    setSetup(undefined);
+    router.replace(permittedReturnPath(currentReturnPath(), next?.permissions));
+  }} />;
+
   return (
     <section className="auth-card" aria-labelledby="sign-in-title">
       <div className="auth-brand"><span className="brand-mark" aria-hidden="true">CO</span><span><strong>Campaign Ops</strong><small>Internal control plane</small></span></div>
@@ -87,7 +104,7 @@ export default function LoginPage() {
       </form>
       <details>
         <summary>Forgot your password?</summary>
-        <p>Ask your administrator to reset your credentials. This replaces your authenticator setup too. Use the temporary password to sign in and the new setup key in your authenticator app.</p>
+        <p>Ask your administrator to reset your credentials. Sign in with the new temporary password within 24 hours. You will choose a permanent password and set up your authenticator.</p>
       </details>
       <div className="auth-footnote">Activity is attributable to your operator identity and may be audited.</div>
     </section>

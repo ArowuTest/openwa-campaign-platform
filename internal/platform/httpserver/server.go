@@ -173,6 +173,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /readyz", s.ready)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	mux.HandleFunc("POST /api/v1/auth/setup", s.completeSetup)
 	mux.HandleFunc("POST /api/v1/internal/gateway/events", s.ingestGatewayEvent)
 	mux.HandleFunc("POST /api/v1/internal/gateway/inbound", s.ingestGatewayInboundMessage)
 	mux.HandleFunc("GET /api/v1/webhooks/meta/{credentialKey}", s.verifyMetaWebhook)

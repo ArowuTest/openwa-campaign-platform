@@ -503,6 +503,7 @@ func buildImportIntake(cfg config.Config, service *importer.ImportService, store
 }
 
 const controlSchemaReadinessQuery = `SELECT
+ (SELECT count(*)=3 FROM information_schema.columns WHERE table_schema='public' AND table_name='internal_user_credentials' AND column_name IN ('setup_digest','setup_deadline','setup_expires_at')) AND
   to_regclass('public.internal_mfa_challenges') IS NOT NULL
   AND to_regclass('public.attribute_definitions') IS NOT NULL
   AND to_regclass('public.audience_import_staging') IS NOT NULL

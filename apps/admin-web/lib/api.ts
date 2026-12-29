@@ -116,7 +116,7 @@ export async function apiRequest<T>(
     // A protected request can outlive the local auth context. Recheck the real
     // session, never replay the mutation or interpret an MFA failure as expiry.
     if (typeof window !== 'undefined' && error.status === 401 && error.code === 'AUTHENTICATION_REQUIRED' &&
-      !['/v1/auth/me', '/v1/auth/login', '/v1/auth/mfa/verify'].includes(path.split('?')[0])) {
+      !['/v1/auth/me', '/v1/auth/login', '/v1/auth/setup', '/v1/auth/mfa/verify'].includes(path.split('?')[0])) {
       window.dispatchEvent(new Event(sessionRevalidationEvent));
     }
     throw error;

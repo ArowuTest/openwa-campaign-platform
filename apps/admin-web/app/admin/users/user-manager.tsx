@@ -33,15 +33,9 @@ type RoleDefinition = {
 
 type ProvisionedAccount = {
   account: InternalUser;
-  totpSecret: string;
   sessionsRevoked?: number;
 };
 
-type OneTimeSecret = {
-  email: string;
-  value: string;
-  context: 'provisioning' | 'credential-reset';
-};
 
 const statuses: AccountStatus[] = ['INVITED', 'ACTIVE', 'SUSPENDED', 'DISABLED'];
 
@@ -124,7 +118,6 @@ function UserManagerGeneration() {
   const [selected, setSelected] = useState<InternalUser>();
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
-  const [oneTimeSecret, setOneTimeSecret] = useState<OneTimeSecret>();
   const loadRequest = useRef(0);
   const mounted = useRef(false);
 
@@ -196,7 +189,6 @@ function UserManagerGeneration() {
     setResetPassword('');
     setResetReason('');
     setSecurityReason('');
-    setOneTimeSecret(undefined);
     setMessage('');
   }
 
@@ -206,7 +198,6 @@ function UserManagerGeneration() {
     setVisiblePassword(null);
     setBusy('provision');
     setMessage('');
-    setOneTimeSecret(undefined);
     try {
       const result = await apiRequest<ProvisionedAccount>('/v1/admin/users', {
         method: 'POST',
@@ -225,8 +216,7 @@ function UserManagerGeneration() {
       setCreateRoles([]);
       setCreateReason('');
       openUser(result.account);
-      setOneTimeSecret({ email: result.account.email, value: result.totpSecret, context: 'provisioning' });
-      setMessage('Internal user provisioned. Complete the controlled MFA enrolment handoff before dismissing the secret.');
+      setMessage('Internal user provisioned. Share only the temporary password securely. The operator has 24 hours to sign in and set up their authenticator.');
       await load();
     } catch (error) {
       if (!mounted.current) return;
@@ -278,7 +268,6 @@ function UserManagerGeneration() {
     setVisiblePassword(null);
     setBusy('reset');
     setMessage('');
-    setOneTimeSecret(undefined);
     try {
       const result = await apiRequest<ProvisionedAccount>('/v1/admin/users/' + encodeURIComponent(selected.id) + '/reset-credentials', {
         method: 'POST',
@@ -292,8 +281,7 @@ function UserManagerGeneration() {
       setResetPassword('');
       setResetReason('');
       openUser(result.account);
-      setOneTimeSecret({ email: result.account.email, value: result.totpSecret, context: 'credential-reset' });
-      setMessage('Credentials reset and active sessions revoked. Complete the new MFA enrolment handoff.');
+      setMessage('Credentials reset and active sessions revoked. The operator must sign in within 24 hours to choose a password and enrol a new authenticator.');
       await load();
     } catch (error) {
       if (!mounted.current) return;
@@ -360,22 +348,7 @@ function UserManagerGeneration() {
     <div className="workspace-stack">
       {message ? <div className="alert alert-information" role="status">{message}</div> : null}
 
-      {oneTimeSecret ? (
-        <section className="card form-stack" aria-labelledby="one-time-secret-title">
-          <div className="section-heading">
-            <div>
-              <h2 id="one-time-secret-title">One-time MFA enrolment handoff</h2>
-              <p className="muted">This secret is returned once by the server and exists only in this page state. Transfer it through the approved operator-enrolment channel, then dismiss it.</p>
-            </div>
-            <span className="pill">{oneTimeSecret.context === 'provisioning' ? 'New user' : 'Credential reset'}</span>
-          </div>
-          <dl className="definition-list">
-            <div><dt>User</dt><dd>{oneTimeSecret.email}</dd></div>
-            <div><dt>Secret</dt><dd><code aria-label="One-time MFA enrolment secret">{oneTimeSecret.value}</code></dd></div>
-          </dl>
-          <button type="button" onClick={() => setOneTimeSecret(undefined)}>Dismiss secret</button>
-        </section>
-      ) : null}
+
 
       <section className="card">
         <div className="section-heading">
@@ -421,7 +394,7 @@ function UserManagerGeneration() {
           <label htmlFor="provision-password">Temporary password</label>
           <input id="provision-password" aria-describedby="provision-password-hint" type={visiblePassword === "provision" ? "text" : "password"} autoCapitalize="none" spellCheck={false} value={temporaryPassword} onChange={(event) => setTemporaryPassword(event.target.value)} minLength={20} autoComplete="new-password" required disabled={!canAdminister} />
           <label className="check"><input type="checkbox" checked={visiblePassword === 'provision'} disabled={!canAdminister || busy !== ''} onChange={(event) => setVisiblePassword(event.target.checked ? 'provision' : null)} /> Show temporary password</label>
-          <small id="provision-password-hint">At least 20 characters. Save this password before submitting. The MFA setup key shown afterwards is only for the authenticator app.</small>
+          <small id="provision-password-hint">At least 20 characters. Save this password before submitting. The operator sets up MFA at first sign-in.</small>
           <RoleChecklist roles={roles} selected={createRoles} onToggle={(code) => setCreateRoles((current) => toggle(current, code))} disabled={!canAdminister} />
           <label htmlFor="provision-reason">Provisioning reason</label>
           <textarea id="provision-reason" aria-describedby="provision-reason-hint" value={createReason} onChange={(event) => setCreateReason(event.target.value)} minLength={5} maxLength={1000} required disabled={!canAdminister} />
@@ -461,11 +434,11 @@ function UserManagerGeneration() {
 
               <fieldset>
                 <legend>Credential recovery</legend>
-                <p className="muted">Resetting credentials creates a new one-time MFA secret and revokes active sessions.</p>
+                <p className="muted">This clears the existing authenticator and signs the operator out. Confirm their identity before resetting both credentials.</p>
                 <label htmlFor="reset-password">New temporary password</label>
                 <input id="reset-password" aria-describedby="reset-password-hint" type={visiblePassword === "reset" ? "text" : "password"} autoCapitalize="none" spellCheck={false} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} minLength={20} autoComplete="new-password" disabled={!canAdminister} />
                 <label className="check"><input type="checkbox" checked={visiblePassword === 'reset'} disabled={!canAdminister || busy !== ''} onChange={(event) => setVisiblePassword(event.target.checked ? 'reset' : null)} /> Show new temporary password</label>
-          <small id="reset-password-hint">At least 20 characters. Successful reset revokes active sessions and returns a new one-time MFA enrolment secret.</small>
+                <small id="reset-password-hint">At least 20 characters. Reset revokes existing sessions and requires the operator to set up MFA again.</small>
                 <label htmlFor="reset-reason">Credential reset reason</label>
                 <textarea id="reset-reason" aria-describedby="reset-reason-hint" value={resetReason} onChange={(event) => setResetReason(event.target.value)} minLength={5} maxLength={1000} disabled={!canAdminister} />
                 <small id="reset-reason-hint">Required audit reason, 5 to 1,000 characters.</small>

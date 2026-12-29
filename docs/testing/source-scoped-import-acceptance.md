@@ -19,3 +19,9 @@ The test assigns GB to the synthetic upload and permits GB on the review. This e
 Each campaign freezes its own members and passes independent message, commercial and final approval. The test rejects self-approval and excess entitlement. It releases the same snapshot twice and checks that the second release adds no recipients or outbox rows. Each outbox event is published twice to an in-memory queue and each job is handled twice. The PostgreSQL ledger must show 30 single acceptances across both campaigns. One recipient per campaign waits until the consent review is revoked. Both must record CONSENT_REVIEW_INVALID with zero attempts.
 
 Routing, capacity, controlled test evidence, payment, message transport and gateway responses are synthetic. The pilot admission evaluator, publisher, handler, final eligibility query and delivery ledger run locally. The test leases only its own outbox records. It does not exercise a live queue worker, authenticated browser roles, official malware signatures or a real provider.
+
+## Campaign worker and loopback gateway
+
+Run `sh scripts/test-loopback-campaign-worker.sh` on the isolated PostgreSQL 17 lab at 127.0.0.1 port 55893. The script builds the worker, creates and migrates one disposable database per case, then removes each database. Migration 0106 and the service role bootstrap give the campaign worker read access to sender pacing policies.
+
+This separate test starts with a synthetic queued recipient on a specific session. It runs the campaign worker under its database role, checks a signed request at a loopback HTTP gateway, and republishes the outbox event. Each case must retain one durable job, one submission attempt and one HTTP request. Acceptance records GATEWAY_ACCEPTED. HTTP 400 records FAILED_PERMANENT. HTTP 503 records UNKNOWN and requires reconciliation. The test does not connect to a messaging provider or exercise authenticated operator approval.

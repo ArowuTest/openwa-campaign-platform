@@ -99,6 +99,11 @@ func TestPostgreSQLFinalEligibilityHoldsQueuedWorkAtEverySafetyBoundary(t *testi
 
 func seedFinalEligibilityFixture(t *testing.T, ctx context.Context, db *sql.DB) finalEligibilityFixture {
 	t.Helper()
+	return seedEligibilityAt(t, ctx, db, time.Date(2026, 8, 8, 10, 30, 0, 0, time.UTC))
+}
+
+func seedEligibilityAt(t *testing.T, ctx context.Context, db *sql.DB, asOf time.Time) finalEligibilityFixture {
+	t.Helper()
 	ids := make([]string, 9)
 	args := make([]any, len(ids))
 	for i := range ids {
@@ -109,7 +114,6 @@ func seedFinalEligibilityFixture(t *testing.T, ctx context.Context, db *sql.DB) 
 	}
 	orgID, purposeID, contactID, campaignID := ids[0], ids[1], ids[2], ids[3]
 	reviewID, messageID, snapshotID, actorID, recipientID := ids[4], ids[5], ids[6], ids[7], ids[8]
-	asOf := time.Date(2026, 8, 8, 10, 30, 0, 0, time.UTC)
 	if _, err := db.ExecContext(ctx, `INSERT INTO internal_users(id,email,display_name,status,mfa_required) VALUES($1::uuid,$2,'Eligibility Evidence Actor','DISABLED',false)`, actorID, "eligibility-"+actorID+"@internal.invalid"); err != nil {
 		t.Fatal(err)
 	}

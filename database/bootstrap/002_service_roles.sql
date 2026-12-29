@@ -150,7 +150,7 @@ SELECT pg_temp.grant_existing_tables('campaign_campaign_worker', 'SELECT', ARRAY
   'campaigns','consent_grants','consent_reviews','contact_attribute_values',
   'contacts','countries','maintenance_windows','message_versions',
   'organisation_policy_versions','organisations','platform_configurations',
-  'provider_capability_definitions','sender_session_leases','suppressions'
+  'provider_capability_definitions','sender_pacing_policies','sender_session_leases','suppressions'
 ]);
 -- Campaign reads the frozen audience count and hash, never its raw definition.
 GRANT SELECT (id,snapshot_hash,eligible_count) ON public.audience_snapshots TO campaign_campaign_worker;

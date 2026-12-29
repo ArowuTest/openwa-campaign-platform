@@ -683,6 +683,10 @@ func (s *Service) ValidateCampaignReview(ctx context.Context, reviewID, campaign
 	if err != nil {
 		return err
 	}
+	return review.ValidateForCampaign(campaignID, organisationID, channel, asOf)
+}
+
+func (review Review) ValidateForCampaign(campaignID, organisationID, channel string, asOf time.Time) error {
 	if review.OrganisationID != strings.TrimSpace(organisationID) {
 		return errors.New("consent review does not belong to campaign organisation")
 	}

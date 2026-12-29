@@ -2,6 +2,8 @@ package execution
 
 import (
 	"context"
+	"errors"
+	"sort"
 	"testing"
 	"time"
 
@@ -158,5 +160,30 @@ WHERE campaign_recipient_id=$1::uuid AND event_type='message.cancelled'`, queued
 	}
 	if cancellationEvents != 1 {
 		t.Fatalf("queued recipient cancellation events=%d want 1", cancellationEvents)
+	}
+
+	// A cancelled campaign still has to reconcile terminal recipients. Use
+	// the same lease for a second refresh to verify stale writers are fenced.
+	shard := DispatchShard{LeaseOwner: "cancellation-test", LeaseVersion: 1}
+	if err := db.QueryRowContext(ctx, `INSERT INTO campaign_dispatch_shards(campaign_id,ordinal,target_size,recipient_count,status,lease_owner,lease_version,lease_expires_at,started_at)
+ VALUES($1,0,10,3,'RUNNING',$2,1,$3,$4) RETURNING id`, fixture.campaignID, shard.LeaseOwner, now.Add(time.Minute), now).Scan(&shard.ID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `UPDATE campaign_recipients SET dispatch_shard_id=NULL WHERE dispatch_shard_id=$1`, shard.ID)
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM campaign_dispatch_shards WHERE id=$1`, shard.ID)
+	})
+	if _, err := db.ExecContext(ctx, `UPDATE campaign_recipients SET dispatch_shard_id=$1 WHERE campaign_id=$2`, shard.ID, fixture.campaignID); err != nil {
+		t.Fatal(err)
+	}
+	shards := &PostgreSQLShardRepository{DB: db}
+	updated, err := shards.Refresh(ctx, shard, now, time.Second)
+	ordered := []string{queuedID, unknownID, acceptedID}
+	sort.Strings(ordered)
+	if err != nil || updated.LastRecipientID != ordered[2] || updated.RecipientCount != 3 || updated.TerminalCount != 3 || updated.UnknownCount != 1 || updated.Status != ShardExceptions {
+		t.Fatalf("terminal shard refresh: %+v %v", updated, err)
+	}
+	if _, err := shards.Refresh(ctx, shard, now, time.Second); !errors.Is(err, ErrShardLeaseConflict) {
+		t.Fatalf("stale lease refresh: %v", err)
 	}
 }

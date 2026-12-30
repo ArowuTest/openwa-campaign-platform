@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
+import { FilterBuilder } from '../components/filter-builder';
 import { ImportCohorts } from '../app/audiences/imports/import-cohorts';
 import { DeliveryMonitor, FrozenAudiencePicker } from '../app/campaigns/[id]/sending-controls';
 import { envelope, mockHTTP } from './audience-component-test-helpers';
@@ -70,4 +71,39 @@ test('monitor refreshes only its campaign and distinguishes failed reads from ze
   fireEvent.click(refresh);
   await waitFor(() => expect(screen.queryByText('7')).toBeNull());
   expect(within(screen.getByText('Delivered').parentElement!).getByText('Unavailable')).toBeTruthy();
+});
+
+test.each([false, true])('whole upload reuses its group and checks for changes (edited=%s)', async (edited) => {
+  const id = 'bbbbbbbb-0000-4000-8000-000000000002';
+  const definition = { join: 'AND', rules: [{ definitionCode: 'IMPORT_COHORT', operator: 'equals', values: [source.id + '/1/1'] }] };
+  const group = { id, organisationId: source.organisationId, name: source.sourceName + ' \u00b7 ' + source.id + ' \u00b7 group 1', status: 'ACTIVE', definition, version: 1 };
+  const writes: string[] = [];
+  mockHTTP((path, init) => {
+    if (init.method === 'POST') writes.push(path);
+    if (path.startsWith('/v1/segments?')) return envelope([group]);
+    if (path === '/v1/segments/' + id) return edited ? { ...group, definition: { ...definition,
+      rules: [{ ...definition.rules[0], values: [source.id + '/1/2'] }] } } : group;
+    if (path === '/v1/audience-imports/' + source.id) return { ...source, purposeId: 'p', status: 'COMPLETED_WITH_EXCEPTIONS' };
+    if (path === '/v1/filter-definitions') return envelope([{ code: 'IMPORT_COHORT', displayName: 'Upload cohort', dataType: 'text', operators: ['equals'], allowedValues: [] }]);
+    if (path.startsWith('/v1/organisations?')) return envelope([{ id: 'org-a', legalName: 'Example', status: 'ACTIVE' }]);
+    if (path.startsWith('/v1/consent-purposes?')) return envelope([{ id: 'p', organisationId: 'org-a', name: 'Promotion', code: 'PROMO', active: true, channel: 'WHATSAPP' }]);
+    return envelope([]);
+  });
+  const view = render(<ImportCohorts source={source} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Use entire upload' }));
+  const link = await screen.findByRole('link', { name: 'Check eligible recipients' });
+  expect(link.getAttribute('href')).toBe('/audiences/builder?upload=' + source.id + '&segment=' + id);
+  view.unmount();
+  render(<FilterBuilder uploadId={source.id} segmentId={id} />);
+  if (edited) {
+    await screen.findByText(/no longer matches/);
+    expect(screen.queryByLabelText('Organisation')).toBeNull();
+  } else {
+    await screen.findByRole('option', { name: /PROMO/ });
+    expect((screen.getByLabelText('Organisation') as HTMLSelectElement).value).toBe('org-a');
+    expect((screen.getByLabelText('Consent purpose') as HTMLSelectElement).value).toBe('p');
+    expect((screen.getByLabelText('Segment name') as HTMLInputElement).value).toBe(group.name);
+    expect(screen.getByDisplayValue(source.id + '/1/1')).toBeTruthy();
+  }
+  expect(writes).toEqual([]);
 });

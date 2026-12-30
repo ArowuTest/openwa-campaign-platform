@@ -1104,7 +1104,7 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
 
       {importBatch && importBatch.organisationId === organisationId &&
         ['COMPLETED', 'COMPLETED_WITH_EXCEPTIONS'].includes(importBatch.status) &&
-        reconciliation?.importId === importBatch.id && reconciliation.readyForClosure ?
+        reconciliation?.importId === importBatch.id && reconciliation.readyForClosure && canWrite && importBatch.validRows > 0 ?
         <ImportCohorts key={importBatch.id} source={importBatch} /> : null}
 
       {importBatch?.organisationId === organisationId && importBatch.status === 'PREVIEW_READY' ? (

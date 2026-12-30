@@ -120,7 +120,7 @@ function OrganisationSegmentSnapshotManager({
   onOpenSegment
 }: Props) {
   const [segments, setSegments] = useState<SavedSegment[]>([]);
-  const [selectedSegmentId, setSelectedSegmentId] = useState('');
+  const [selectedSegmentId, setSelectedSegmentId] = useState(loadedSegmentId);
   const [versions, setVersions] = useState<SegmentVersion[]>([]);
   const [comparison, setComparison] = useState<VersionComparison>();
   const [fromVersion, setFromVersion] = useState('');
@@ -139,7 +139,7 @@ function OrganisationSegmentSnapshotManager({
   const [error, setError] = useState('');
 
   const mounted = useRef(true);
-  const selection = useRef({ segmentId: '', campaignId: '', jobId: '', generation: 0 });
+  const selection = useRef({ segmentId: loadedSegmentId, campaignId: '', jobId: '', generation: 0 });
   const requests = useRef({ segments: 0, campaigns: 0, versions: 0, jobs: 0, action: 0 });
 
   useEffect(() => {

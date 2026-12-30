@@ -32,6 +32,14 @@ func (s *Server) requireGatewayPools(w http.ResponseWriter, r *http.Request) (*s
 	return s.deps.GatewayPools, true
 }
 func (s *Server) listGatewayPools(w http.ResponseWriter, r *http.Request) {
+	s.writeGatewayPools(w, r, false)
+}
+
+func (s *Server) listCampaignGatewayPools(w http.ResponseWriter, r *http.Request) {
+	s.writeGatewayPools(w, r, true)
+}
+
+func (s *Server) writeGatewayPools(w http.ResponseWriter, r *http.Request, campaignOnly bool) {
 	admin, ok := s.requireGatewayPools(w, r)
 	if !ok {
 		return
@@ -48,6 +56,19 @@ func (s *Server) listGatewayPools(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.writeSenderError(w, r, err)
+		return
+	}
+	if campaignOnly {
+		options := make([]map[string]string, 0, len(page.Items))
+		now := time.Now().UTC()
+		for _, item := range page.Items {
+			if item.Status != sender.GatewayPoolActive || item.Provider != sender.GatewayProviderOpenWA ||
+				(item.EffectiveFrom != nil && item.EffectiveFrom.After(now)) || (item.EffectiveTo != nil && !item.EffectiveTo.After(now)) {
+				continue
+			}
+			options = append(options, map[string]string{"id": item.ID, "name": item.Name, "engine": string(item.Engine), "adapterVersion": item.AdapterVersion, "status": string(item.Status)})
+		}
+		httpx.WriteList(w, http.StatusOK, options, len(options), page.NextCursor)
 		return
 	}
 	httpx.WriteList(w, http.StatusOK, page.Items, len(page.Items), page.NextCursor)

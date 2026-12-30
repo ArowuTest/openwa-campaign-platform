@@ -72,7 +72,7 @@ export function CampaignManager() {
 function CampaignManagerGeneration() {
   const { session } = useAuth();
   const canWrite = hasPermission(session?.permissions, 'campaign.write');
-  const canChooseSender = hasPermission(session?.permissions, 'sender.read');
+  const [routesReady, setRoutesReady] = useState(false);
   const [registerError, setRegisterError] = useState('');
   const [routeError, setRouteError] = useState('');
   const mounted = useRef(false);
@@ -109,13 +109,14 @@ function CampaignManagerGeneration() {
     }).finally(() => {
       if (!cancelled) setInventoryLoading(false);
     });
-    if (canWrite && canChooseSender) void Promise.all([
+    if (canWrite) void Promise.all([
       collectBoundedPages<Organisation>((cursor) => apiRequest<ListEnvelope<Organisation>>('/v1/organisations?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')), 20),
-      collectBoundedPages<SenderPool>((cursor) => apiRequest<ListEnvelope<SenderPool>>('/v1/sender-pools?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')), 20),
-      collectBoundedPages<GatewayPool>((cursor) => apiRequest<ListEnvelope<GatewayPool>>('/v1/admin/gateway-pools?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')), 20),
+      collectBoundedPages<SenderPool>((cursor) => apiRequest<ListEnvelope<SenderPool>>('/v1/campaign-options/sender-pools?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')), 20),
+      collectBoundedPages<GatewayPool>((cursor) => apiRequest<ListEnvelope<GatewayPool>>('/v1/campaign-options/gateway-pools?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')), 20),
     ]).then(([orgs, pools, gateways]) => {
       if (cancelled) return;
       setOrganisations(orgs.filter((item) => item.status === 'ACTIVE'));
+      setRoutesReady(true);
       setSenderPools(pools);
       setGatewayPools(gateways.filter((item) => approvalStatuses.has(item.status)));
 
@@ -125,7 +126,7 @@ function CampaignManagerGeneration() {
       if (!cancelled) setRouteError('Could not load organisations or sender pools. Refresh to try again.');
     });
     return () => { cancelled = true; mounted.current = false; };
-  }, [canChooseSender, canWrite]);
+  }, [canWrite]);
 
   useEffect(() => {
     if (!organisationId) return;
@@ -157,7 +158,7 @@ function CampaignManagerGeneration() {
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canWrite || !canChooseSender || routeError || creating.current) return;
+    if (!canWrite || !routeSelected || routeError || creating.current) return;
     creating.current = true;
     setBusy(true);
     setCreatedId('');
@@ -200,6 +201,10 @@ function CampaignManagerGeneration() {
       setMessage('Campaign created in DRAFT with one governed OpenWA sender pool. It cannot dispatch until every server-side approval and pilot gate is complete.');
       form.reset();
       setOrganisationId('');
+      setReviewId('');
+      setPurposeId('');
+      setReviews([]);
+      setPurposes([]);
       setSenderPoolId('');
       setGatewayPoolId('');
       await loadCampaigns().catch(() => { if (mounted.current) setMessage('Campaign created in DRAFT. The campaign register could not be refreshed; open the created draft directly.'); });
@@ -213,7 +218,9 @@ function CampaignManagerGeneration() {
 
   const selectedGateway = gatewayPools.find((item) => item.id === gatewayPoolId);
   const engineGateways = gatewayPools.filter((item) => item.engine === engine);
-  const organisationPools = senderPools.filter((item) => !item.organisationId || item.organisationId === organisationId);
+  const organisationPools = senderPools.filter(item => item.status === 'ACTIVE' && (!item.organisationId || item.organisationId === organisationId));
+  const routeSelected = routesReady && organisationId && organisationPools.some(item => item.id === senderPoolId) &&
+    engineGateways.some(item => item.id === gatewayPoolId);
 
   return (
     <div className="workspace-stack">
@@ -229,21 +236,22 @@ function CampaignManagerGeneration() {
         ) : null}
       </section>
 
-      {canWrite && !canChooseSender && <p role="status">Creating a draft requires access to view sender pools. Ask an operator with sender access to create it.</p>}
       {routeError && <p role="alert">{routeError}</p>}
-      {canWrite && canChooseSender && !routeError && <form className="card form-stack" onSubmit={create}>
+      {canWrite && !routeError && <form className="card form-stack" onSubmit={create}>
         <div><h2>Create draft campaign</h2><p className="muted">Day 1 uses exactly one engine-specific OpenWA sender pool. Several READY sessions may serve that pool; mixed engines and automatic fallback are not enabled.</p></div>
         <div className="alert alert-information">Operator identity is taken from your authenticated session. Client organisations never create or launch campaigns directly.</div>
 
         <label>Campaign name<input name="name" maxLength={250} required /></label>
-        <label>Organisation<select aria-label="Organisation ID" name="organisationId" required value={organisationId} onChange={(event) => { setOrganisationId(event.target.value); setReviews([]); setPurposes([]); setReviewId(''); setPurposeId(''); }}><option value="" disabled>Select an active organisation</option>{organisations.map((item) => <option key={item.id} value={item.id}>{item.tradingName || item.legalName} · {item.id}</option>)}</select></label>
+        <label>Organisation<select aria-label="Organisation ID" name="organisationId" required value={organisationId} onChange={(event) => { setOrganisationId(event.target.value); setSenderPoolId(''); setReviews([]); setPurposes([]); setReviewId(''); setPurposeId(''); }}><option value="" disabled>Select an active organisation</option>{organisations.map((item) => <option key={item.id} value={item.id}>{item.tradingName || item.legalName} · {item.id}</option>)}</select></label>
         <label>Consent review<select aria-label="Approved consent-review ID" name="consentReviewId" required value={reviewId} disabled={!organisationId || reviews.length === 0} onChange={(event) => { setReviewId(event.target.value); setPurposes([]); setPurposeId(''); }}><option value="" disabled>Select an approved review</option>{reviews.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select></label>
         <label>Consent purpose<select aria-label="Consent purpose ID" name="purposeId" required value={purposeId} disabled={!reviewId || purposes.length === 0} onChange={(event) => setPurposeId(event.target.value)}><option value="" disabled>Select an active WhatsApp purpose</option>{purposes.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.code}) · {item.id}</option>)}</select></label>
         <label>Maximum unique recipients<input name="maximumUniqueRecipients" type="number" min="1" required /></label>
 
-        <fieldset><legend>Exact OpenWA transport</legend>
+        <fieldset><legend>WhatsApp sending route</legend>
+          {routesReady && organisationId && !organisationPools.length && <p role="status">No active sender pool is available for this organisation.</p>}
+          {routesReady && !engineGateways.length && <p role="status">No active gateway for this engine. Choose another engine or ask an administrator to configure a gateway.</p>}
           <label>Engine<select name="engine" value={engine} onChange={(event) => { setEngine(event.target.value); setGatewayPoolId(''); }} required><option value="WHATSAPP_WEB_JS">WhatsApp Web JS / Chromium</option><option value="BAILEYS">Baileys</option></select></label>
-          <label>Sender pool<select aria-label="Sender pool ID" name="senderPoolId" required disabled={!organisationId || organisationPools.length === 0} value={senderPoolId} onChange={(event) => setSenderPoolId(event.target.value)}><option value="" disabled>Select a sender pool</option>{organisationPools.filter((item) => approvalStatuses.has(item.status)).map((item) => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select></label>
+          <label>Sender pool<select aria-label="Sender pool ID" name="senderPoolId" required disabled={!organisationId || organisationPools.length === 0} value={senderPoolId} onChange={(event) => setSenderPoolId(event.target.value)}><option value="" disabled>Select a sender pool</option>{organisationPools.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}</select></label>
           <label>Gateway pool<select aria-label="Gateway pool ID" name="gatewayPoolId" required disabled={engineGateways.length === 0} value={gatewayPoolId} onChange={(event) => setGatewayPoolId(event.target.value)}><option value="" disabled>Select an active gateway pool</option>{engineGateways.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.engine} · {item.id}</option>)}</select></label>
           <label>Adapter version<input name="adapterVersion" value={selectedGateway?.adapterVersion ?? ''} readOnly placeholder="Select a gateway pool" required /></label>
           <label>Routing policy version<input name="routingPolicyVersion" required /></label>
@@ -256,7 +264,7 @@ function CampaignManagerGeneration() {
         <label>Campaign timezone<input name="timezone" defaultValue="UTC" required /></label>
         <div className="grid grid-2"><label>Quiet hours start<input name="quietHoursStart" type="time" /></label><label>Quiet hours end<input name="quietHoursEnd" type="time" /></label></div>
 
-        <button className="primary" disabled={busy || !canWrite || inventoryLoading}>{busy ? 'Creating…' : 'Create governed draft'}</button>
+        <button className="primary" disabled={busy || !routeSelected || inventoryLoading}>{busy ? 'Creating…' : 'Create governed draft'}</button>
         {message ? <div className="alert" role="status">{message}</div> : null}
         {createdId && <Link className="text-link" href={'/campaigns/' + encodeURIComponent(createdId)}>Open created draft</Link>}
       </form>}

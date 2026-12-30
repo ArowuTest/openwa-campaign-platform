@@ -46,6 +46,14 @@ func (s *Server) requireSenderStepUp(w http.ResponseWriter, r *http.Request) boo
 }
 
 func (s *Server) listSenderPools(w http.ResponseWriter, r *http.Request) {
+	s.writeSenderPools(w, r, false)
+}
+
+func (s *Server) listCampaignSenderPools(w http.ResponseWriter, r *http.Request) {
+	s.writeSenderPools(w, r, true)
+}
+
+func (s *Server) writeSenderPools(w http.ResponseWriter, r *http.Request, campaignOnly bool) {
 	if !s.requireSenderGovernance(w, r) {
 		return
 	}
@@ -61,6 +69,18 @@ func (s *Server) listSenderPools(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.internalError(w, r, err)
+		return
+	}
+	if campaignOnly {
+		options := make([]map[string]string, 0, len(page.Items))
+
+		for _, item := range page.Items {
+			if item.Status != "ACTIVE" {
+				continue
+			}
+			options = append(options, map[string]string{"id": item.ID, "name": item.Name, "organisationId": item.OrganisationID, "status": item.Status})
+		}
+		httpx.WriteList(w, http.StatusOK, options, len(options), page.NextCursor)
 		return
 	}
 	httpx.WriteList(w, http.StatusOK, page.Items, len(page.Items), page.NextCursor)

@@ -296,6 +296,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/commercial-records/{id}/submit", s.require("finance.write", s.submitCommercialRecord))
 	mux.Handle("POST /api/v1/commercial-records/{id}/decision", s.require("finance.approve", s.decideCommercialRecord))
 	mux.Handle("POST /api/v1/commercial-records/{id}/revoke", s.require("finance.approve", s.revokeCommercialRecord))
+	mux.Handle("GET /api/v1/campaign-options/sender-pools", s.require("campaign.write", s.listCampaignSenderPools))
+	mux.Handle("GET /api/v1/campaign-options/gateway-pools", s.require("campaign.write", s.listCampaignGatewayPools))
 	mux.Handle("GET /api/v1/campaigns", s.require("campaign.read", s.listCampaigns))
 	mux.Handle("GET /api/v1/campaigns/{id}", s.require("campaign.read", s.getCampaign))
 	mux.Handle("GET /api/v1/campaigns/{id}/readiness", s.require("campaign.read", s.getCampaignReadiness))

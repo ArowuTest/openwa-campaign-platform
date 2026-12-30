@@ -72,6 +72,9 @@ export function CampaignManager() {
 function CampaignManagerGeneration() {
   const { session } = useAuth();
   const canWrite = hasPermission(session?.permissions, 'campaign.write');
+  const canChooseSender = hasPermission(session?.permissions, 'sender.read');
+  const [registerError, setRegisterError] = useState('');
+  const [routeError, setRouteError] = useState('');
   const mounted = useRef(false);
   const creating = useRef(false);
   const [createdId, setCreatedId] = useState('');
@@ -99,26 +102,30 @@ function CampaignManagerGeneration() {
   useEffect(() => {
     mounted.current = true;
     let cancelled = false;
-    void Promise.all([
+    void collectCampaigns().then(values => {
+      if (!cancelled) setItems(values);
+    }).catch(() => {
+      if (!cancelled) setRegisterError('Could not load campaigns. Refresh before creating another draft.');
+    }).finally(() => {
+      if (!cancelled) setInventoryLoading(false);
+    });
+    if (canWrite && canChooseSender) void Promise.all([
       collectBoundedPages<Organisation>((cursor) => apiRequest<ListEnvelope<Organisation>>('/v1/organisations?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')), 20),
       collectBoundedPages<SenderPool>((cursor) => apiRequest<ListEnvelope<SenderPool>>('/v1/sender-pools?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')), 20),
       collectBoundedPages<GatewayPool>((cursor) => apiRequest<ListEnvelope<GatewayPool>>('/v1/admin/gateway-pools?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')), 20),
-      collectCampaigns()
-    ]).then(([orgs, pools, gateways, campaigns]) => {
+    ]).then(([orgs, pools, gateways]) => {
       if (cancelled) return;
       setOrganisations(orgs.filter((item) => item.status === 'ACTIVE'));
       setSenderPools(pools);
       setGatewayPools(gateways.filter((item) => approvalStatuses.has(item.status)));
-      setItems(campaigns);
+
       setSenderPoolId('');
       setGatewayPoolId('');
-    }).catch((error) => {
-      if (!cancelled) setMessage(error instanceof Error ? error.message : 'Campaign inventory could not be loaded.');
-    }).finally(() => {
-      if (!cancelled) setInventoryLoading(false);
+    }).catch(() => {
+      if (!cancelled) setRouteError('Could not load organisations or sender pools. Refresh to try again.');
     });
     return () => { cancelled = true; mounted.current = false; };
-  }, []);
+  }, [canChooseSender, canWrite]);
 
   useEffect(() => {
     if (!organisationId) return;
@@ -150,7 +157,7 @@ function CampaignManagerGeneration() {
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canWrite || creating.current) return;
+    if (!canWrite || !canChooseSender || routeError || creating.current) return;
     creating.current = true;
     setBusy(true);
     setCreatedId('');
@@ -213,7 +220,8 @@ function CampaignManagerGeneration() {
       <section className="card">
         <div className="section-heading"><div><h2>Campaign register</h2><p className="muted">Open a campaign to manage evidence, controlled testing, capacity holds and execution.</p></div><span className="pill">{items.length} campaigns</span></div>
         {inventoryLoading ? <p className="muted">Loading governed campaign inventory…</p> : null}
-        {!inventoryLoading && items.length === 0 ? <div className="empty-state"><strong>No campaigns</strong><p>Create the first campaign using the governed Day‑1 form.</p></div> : null}
+        {registerError && <p role="alert">{registerError}</p>}
+        {!registerError && !inventoryLoading && items.length === 0 ? <div className="empty-state"><strong>No campaigns</strong></div> : null}
         {items.length > 0 ? (
           <div className="table-wrap"><table><thead><tr><th>Campaign</th><th>Status</th><th>Route</th><th>Audience</th><th>Window</th></tr></thead><tbody>{items.map((item) => (
             <tr key={item.id}><td><Link className="table-link" href={'/campaigns/' + item.id}><strong>{item.name}</strong></Link><small>{item.id}</small></td><td><StatusBadge status={item.status} /></td><td>{item.transport?.engine || '—'}<small>{item.transport?.senderPoolId || 'No pool bound'}</small></td><td>{item.eligibleAudienceCount.toLocaleString()} / {item.maximumUniqueRecipients.toLocaleString()}</td><td>{item.requestedStartAt ? new Date(item.requestedStartAt).toLocaleString() : 'Not set'}<small>{item.completionDeadlineAt ? 'Deadline: ' + new Date(item.completionDeadlineAt).toLocaleString() : ''}</small></td></tr>
@@ -221,7 +229,9 @@ function CampaignManagerGeneration() {
         ) : null}
       </section>
 
-      <form className="card form-stack" onSubmit={create}>
+      {canWrite && !canChooseSender && <p role="status">Creating a draft requires access to view sender pools. Ask an operator with sender access to create it.</p>}
+      {routeError && <p role="alert">{routeError}</p>}
+      {canWrite && canChooseSender && !routeError && <form className="card form-stack" onSubmit={create}>
         <div><h2>Create draft campaign</h2><p className="muted">Day 1 uses exactly one engine-specific OpenWA sender pool. Several READY sessions may serve that pool; mixed engines and automatic fallback are not enabled.</p></div>
         <div className="alert alert-information">Operator identity is taken from your authenticated session. Client organisations never create or launch campaigns directly.</div>
 
@@ -249,7 +259,7 @@ function CampaignManagerGeneration() {
         <button className="primary" disabled={busy || !canWrite || inventoryLoading}>{busy ? 'Creating…' : 'Create governed draft'}</button>
         {message ? <div className="alert" role="status">{message}</div> : null}
         {createdId && <Link className="text-link" href={'/campaigns/' + encodeURIComponent(createdId)}>Open created draft</Link>}
-      </form>
+      </form>}
     </div>
   );
 }

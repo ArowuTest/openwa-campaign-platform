@@ -153,15 +153,19 @@ SELECT pg_temp.grant_existing_tables('campaign_campaign_worker', 'SELECT', ARRAY
   'provider_capability_definitions','sender_pacing_policies','sender_session_leases','suppressions'
 ]);
 -- Campaign reads the frozen audience count and hash, never its raw definition.
-GRANT SELECT (id,snapshot_hash,eligible_count) ON public.audience_snapshots TO campaign_campaign_worker;
-GRANT SELECT (id,organisation_id,consent_review_id,code,name,description,channel,wording_version,
-              permitted_message_category,expires_after_days,active,created_at,updated_at)
-  ON public.consent_purposes TO campaign_campaign_worker;
+SELECT pg_temp.grant_existing_tables('campaign_campaign_worker',
+  'SELECT (id,snapshot_hash,eligible_count)',
+  ARRAY['audience_snapshots']);
+SELECT pg_temp.grant_existing_tables('campaign_campaign_worker',
+  'SELECT (id,organisation_id,consent_review_id,code,name,description,channel,wording_version,permitted_message_category,expires_after_days,active,created_at,updated_at)',
+  ARRAY['consent_purposes']);
 -- Final eligibility checks source provenance without exposing uploaded objects.
-GRANT SELECT (id,organisation_id,purpose_id,consent_review_id,wording_version,channel,status,source_system)
-  ON public.audience_imports TO campaign_campaign_worker;
-GRANT SELECT (id,campaign_id,organisation_id,status,approved_recipients,payment_reference,payment_received_at)
-  ON public.campaign_commercial_approvals TO campaign_campaign_worker;
+SELECT pg_temp.grant_existing_tables('campaign_campaign_worker',
+  'SELECT (id,organisation_id,purpose_id,consent_review_id,wording_version,channel,status,source_system)',
+  ARRAY['audience_imports']);
+SELECT pg_temp.grant_existing_tables('campaign_campaign_worker',
+  'SELECT (id,campaign_id,organisation_id,status,approved_recipients,payment_reference,payment_received_at)',
+  ARRAY['campaign_commercial_approvals']);
 -- Campaign execution claims campaign rows with FOR UPDATE so lifecycle, shard,
 -- dispatch and controlled-test workers cannot race one another. The worker
 -- never updates campaign business columns directly; UPDATE is required by

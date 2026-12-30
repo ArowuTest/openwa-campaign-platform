@@ -25,3 +25,11 @@ Routing, capacity, controlled test evidence, payment, message transport and gate
 Run `sh scripts/test-loopback-campaign-worker.sh` on the isolated PostgreSQL 17 lab at 127.0.0.1 port 55893. The script builds the worker, creates and migrates one disposable database per case, then removes each database. Migration 0106 and the service role bootstrap give the campaign worker read access to sender pacing policies.
 
 This separate test starts with a synthetic queued recipient on a specific session. It runs the campaign worker under its database role, checks a signed request at a loopback HTTP gateway, and republishes the outbox event. Each case must retain one durable job, one submission attempt and one HTTP request. Acceptance records GATEWAY_ACCEPTED. HTTP 400 records FAILED_PERMANENT. HTTP 503 records UNKNOWN and requires reconciliation. The test does not connect to a messaging provider or exercise authenticated operator approval.
+
+## QA organisation import
+
+Use only synthetic data in the isolated local lab. The fixture at docs/testing/fixtures/qa-ng-upload.csv contains 34 data rows with mobile and country headers. It includes one duplicate in international format and one invalid entry. Never use it with a live sender.
+
+For the browser test, sign in as a separate CAMPAIGN_OPERATOR, select the approved organisation review and its active QA_PROMO purpose, then select Nigeria. The consent wording is QA-v1 and the independent upload template version is v1. Map mobile to MSISDN and country to country. Expect 32 valid rows. The uploader cannot approve their own batch. Use an independent operator with audience.approve to open the batch under Recent imports, check totals, approve the merge and reconcile.
+
+TestPostgreSQLOrganisationUploadExcludesWithdrawnAndSuppressed uses the same isolated database guard as the source-scoped test. It adds one withdrawal and one global suppression after reconciliation. Replaying the merge must leave exactly 30 eligible contacts, excluding both affected identities. This test does not schedule a campaign. Scanner results from the local marker database do not demonstrate production malware coverage.

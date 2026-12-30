@@ -2,6 +2,8 @@
 
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { useAuth } from '../../../components/auth-provider';
+import { hasPermission } from '../../../lib/session';
 import { ImportCohorts } from './import-cohorts';
 import { StatusBadge } from '../../../components/status-badge';
 import { APIError, apiRequest, browserAPIBase, collectBoundedPages, ListEnvelope } from '../../../lib/api';
@@ -104,6 +106,7 @@ type DirectUploadTargetEnvelope = {
 };
 
 type AudienceImport = {
+  uploadedBy: string;
   id: string;
   organisationId: string;
   consentReviewId: string;
@@ -255,6 +258,15 @@ function goToStepUp() {
 }
 
 export function AudienceImportWorkspace() {
+  const { session: operator } = useAuth();
+  if (!operator || !hasPermission(operator.permissions, 'audience.read')) return null;
+  return <ImportWorkspace key={JSON.stringify([operator.sessionId, operator.id, operator.permissions])}
+    operatorId={operator.id} canWrite={hasPermission(operator.permissions, 'audience.write')}
+    canApprove={hasPermission(operator.permissions, 'audience.approve')} />;
+}
+
+function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: string; canWrite: boolean; canApprove: boolean }) {
+  const resumeKey = audienceImportResumeStorageKey + ':' + operatorId;
   const [organisations, setOrganisations] = useState<Organisation[]>([]);
   const [reviews, setReviews] = useState<ConsentReview[]>([]);
   const [purposes, setPurposes] = useState<ConsentPurpose[]>([]);
@@ -284,6 +296,10 @@ export function AudienceImportWorkspace() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const feedback = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error || notice) feedback.current?.focus();
+  }, [error, notice]);
   const abortRef = useRef<AbortController | null>(null);
 
   const session = sessionEnvelope?.session ?? null;
@@ -328,14 +344,14 @@ export function AudienceImportWorkspace() {
       sourceName,
       sourceSystem
     });
-    localStorage.setItem(audienceImportResumeStorageKey, JSON.stringify(record));
+    localStorage.setItem(resumeKey, JSON.stringify(record));
     setResumeRecord(record);
   }
 
   const clearResume = useCallback(() => {
-    localStorage.removeItem(audienceImportResumeStorageKey);
+    localStorage.removeItem(resumeKey);
     setResumeRecord(null);
-  }, []);
+  }, [resumeKey]);
 
   const loadReconciliation = useCallback(async (importId: string) => {
     try {
@@ -398,7 +414,7 @@ export function AudienceImportWorkspace() {
     const restore = async () => {
       await Promise.resolve();
       if (cancelled) return;
-      const raw = localStorage.getItem(audienceImportResumeStorageKey);
+      const raw = localStorage.getItem(resumeKey);
       if (!raw) return;
       try {
         const record = sanitizeResumeRecord(JSON.parse(raw));
@@ -420,9 +436,9 @@ export function AudienceImportWorkspace() {
         if (!cancelled) clearResume();
       }
     };
-    void restore();
+    if (canWrite) void restore();
     return () => { cancelled = true; };
-  }, [clearResume, loadImport]);
+  }, [canWrite, clearResume, loadImport, resumeKey]);
 
   useEffect(() => {
     if (!organisationId) return;
@@ -570,6 +586,7 @@ export function AudienceImportWorkspace() {
 
   async function startOrResumeUpload(event: FormEvent) {
     event.preventDefault();
+    if (!canWrite) return;
     if (!file) {
       setError('Select the source file before starting the upload.');
       return;
@@ -588,7 +605,11 @@ export function AudienceImportWorkspace() {
       let requestKey = resumeRecord?.requestKey ?? '';
       if (!envelope) {
         requestKey = idempotencyKey();
+        if (!governanceSelectionValid || !selectedReview || !isApprovedReview(selectedReview)) {
+          throw new Error('Select an active purpose matching the approved review and its wording.');
+        }
         const payload = buildUploadSessionRequest({
+          wordingVersion: selectedReview.wordingVersion,
           organisationId,
           consentReviewId,
           purposeId,
@@ -712,7 +733,7 @@ export function AudienceImportWorkspace() {
   }
 
   async function approveImport() {
-    if (!importBatch) return;
+    if (!importBatch || !mayApproveBatch || busy) return;
     setBusy('approving');
     setError('');
     try {
@@ -734,6 +755,7 @@ export function AudienceImportWorkspace() {
   }
 
   async function resolveConflict(conflict: ProfileConflict, resolution: 'KEEP_EXISTING' | 'USE_INCOMING') {
+    if (!canApprove) return;
     if (conflictReason.trim().length < 8) {
       setError('Enter a conflict-resolution reason of at least 8 characters.');
       return;
@@ -761,7 +783,7 @@ export function AudienceImportWorkspace() {
   }
 
   async function closeReconciliation() {
-    if (!importBatch || !reconciliation?.readyForClosure) return;
+    if (!canApprove || !importBatch || !reconciliation?.readyForClosure) return;
     if (reconciliationReason.trim().length < 8) {
       setError('Enter a reconciliation reason of at least 8 characters.');
       return;
@@ -825,9 +847,13 @@ export function AudienceImportWorkspace() {
   }
 
   const formLocked = Boolean(session && !['ABORTED', 'EXPIRED', 'FAILED'].includes(session.state));
-  const governanceSelectionValid = Boolean(selectedReview && selectedPurpose);
+  const governanceSelectionValid = Boolean(selectedReview && selectedPurpose &&
+    selectedReview.organisationId === organisationId && selectedPurpose.organisationId === organisationId &&
+    selectedPurpose.consentReviewId === selectedReview.id && selectedReview.wordingVersion?.trim() &&
+    selectedPurpose.wordingVersion === selectedReview.wordingVersion);
+  const mayApproveBatch = canApprove && importBatch?.organisationId === organisationId && Boolean(importBatch.uploadedBy) && importBatch?.uploadedBy !== operatorId;
   const canUpload = Boolean(
-    file && fileFingerprint && organisationId && consentReviewId && purposeId && sourceName.trim() && mapping.msisdn.trim() &&
+    canWrite && file && fileFingerprint && organisationId && consentReviewId && purposeId && sourceName.trim() && mapping.msisdn.trim() &&
     (session ? true : governanceSelectionValid)
   );
   const uploadActive = busy === 'uploading';
@@ -842,15 +868,15 @@ export function AudienceImportWorkspace() {
         ))}
       </section>
 
-      {error ? <div className="alert alert-danger" role="alert">{error}</div> : null}
-      {notice ? <div className="alert alert-success" role="status">{notice}</div> : null}
+      {error ? <div ref={feedback} tabIndex={-1} className="alert alert-danger" role="alert">{error}</div> : null}
+      {notice && !error ? <div ref={feedback} tabIndex={-1} className="alert alert-success" role="status">{notice}</div> : null}
 
       <div className="split-layout">
         <form className="card form-stack" onSubmit={startOrResumeUpload}>
           <div className="section-heading">
             <div>
               <span className="eyebrow">Governed source intake</span>
-              <h2>Source, consent and mapping</h2>
+              <h2>{canWrite ? 'Source, consent and mapping' : 'Browse imports by organisation'}</h2>
             </div>
             {session ? <StatusBadge status={session.state} /> : null}
           </div>
@@ -863,6 +889,11 @@ export function AudienceImportWorkspace() {
             <label>Organisation
               <select disabled={formLocked} required value={organisationId} onChange={(event) => {
                 setOrganisationId(event.target.value);
+                setImportBatch(null);
+                setReconciliation(null);
+                setConflicts([]);
+                setError('');
+                setNotice('');
                 setRecentImports([]);
                 setRecentImportsCursor('');
                 setRecentImportsHasMore(false);
@@ -875,6 +906,7 @@ export function AudienceImportWorkspace() {
                 {organisations.map((item) => <option key={item.id} value={item.id}>{item.tradingName || item.legalName}</option>)}
               </select>
             </label>
+            {canWrite && <>
             <label>Approved consent review
               <select disabled={formLocked || !organisationId} required value={consentReviewId} onChange={(event) => {
                 setConsentReviewId(event.target.value);
@@ -908,14 +940,17 @@ export function AudienceImportWorkspace() {
                 <option value="MANUAL_CONFLICT">Manual conflict review</option>
               </select>
             </label>
+            </>}
           </div>
 
+          {canWrite && <>
           {selectedReview ? (
             <div className="alert alert-success">
               <strong>{selectedReview.name}</strong> is approved{selectedReview.expiresAt ? ' until ' + new Date(selectedReview.expiresAt).toLocaleDateString() : ''}.
               {selectedReview.restrictions ? <small>Restrictions: {selectedReview.restrictions}</small> : null}
             </div>
           ) : null}
+          {selectedPurpose && !governanceSelectionValid && <p role="alert">This purpose does not match the selected review and wording.</p>}
           {selectedPurpose ? <small>Purpose: {selectedPurpose.description || selectedPurpose.name} Â· wording {selectedPurpose.wordingVersion}</small> : null}
 
           <label>Audience source file
@@ -965,12 +1000,13 @@ export function AudienceImportWorkspace() {
             ) : null}
             {(session || importBatch) ? <button type="button" className="secondary" onClick={resetWorkspace}>New import</button> : null}
           </div>
+        </>}
         </form>
 
         <aside className="card sticky-panel">
           <h2>Durable job status</h2>
           {!session && !importBatch ? (
-            <div className="empty-state"><strong>No active import</strong><p>Select governed context and a source file to begin.</p></div>
+            <div className="empty-state"><strong>No active import</strong><p>Select an organisation to view recent imports.</p></div>
           ) : null}
           {session ? (
             <>
@@ -1071,7 +1107,7 @@ export function AudienceImportWorkspace() {
         reconciliation?.importId === importBatch.id && reconciliation.readyForClosure ?
         <ImportCohorts key={importBatch.id} source={importBatch} /> : null}
 
-      {importBatch?.status === 'PREVIEW_READY' ? (
+      {importBatch?.organisationId === organisationId && importBatch.status === 'PREVIEW_READY' ? (
         <section className="card">
           <div className="workspace-hero">
             <div>
@@ -1087,13 +1123,13 @@ export function AudienceImportWorkspace() {
             <div className="metric-tile danger"><span>Invalid</span><strong>{importBatch.invalidRows.toLocaleString()}</strong></div>
             <div className="metric-tile warning"><span>Duplicates</span><strong>{importBatch.duplicateRows.toLocaleString()}</strong></div>
           </div>
-          <div className="button-row">
-            <button className="primary" disabled={busy === 'approving'} onClick={() => void approveImport()}>{busy === 'approving' ? 'Approvingâ€¦' : 'Approve import and start merge'}</button>
-          </div>
+          {mayApproveBatch ? <div className="button-row">
+            <button className="primary" disabled={Boolean(busy)} onClick={() => void approveImport()}>{busy === 'approving' ? 'Approvingâ€¦' : 'Approve import and start merge'}</button>
+          </div> : <p className="alert alert-information">An independent operator with audience approval permission must approve this import.</p>}
         </section>
       ) : null}
 
-      {reconciliation ? (
+      {reconciliation && importBatch?.organisationId === organisationId && reconciliation.importId === importBatch.id ? (
         <section className="card">
           <div className="workspace-hero">
             <div>
@@ -1127,8 +1163,8 @@ export function AudienceImportWorkspace() {
                         <td>{conflict.incomingValue || 'â€”'}</td>
                         <td>
                           <div className="button-row">
-                            <button className="secondary compact-button" disabled={busy === 'conflict:' + conflict.id} onClick={() => void resolveConflict(conflict, 'KEEP_EXISTING')}>Keep existing</button>
-                            <button className="primary compact-button" disabled={busy === 'conflict:' + conflict.id} onClick={() => void resolveConflict(conflict, 'USE_INCOMING')}>Use incoming</button>
+                            <button className="secondary compact-button" disabled={!canApprove || busy === 'conflict:' + conflict.id} onClick={() => void resolveConflict(conflict, 'KEEP_EXISTING')}>Keep existing</button>
+                            <button className="primary compact-button" disabled={!canApprove || busy === 'conflict:' + conflict.id} onClick={() => void resolveConflict(conflict, 'USE_INCOMING')}>Use incoming</button>
                           </div>
                         </td>
                       </tr>
@@ -1140,12 +1176,12 @@ export function AudienceImportWorkspace() {
             </>
           ) : null}
 
-          <div className="reconciliation-close">
+          {canApprove && <div className="reconciliation-close">
             <label>Closure reason<input value={reconciliationReason} onChange={(event) => setReconciliationReason(event.target.value)} /></label>
             <button className="primary" disabled={!reconciliation.readyForClosure || busy === 'reconciling'} onClick={() => void closeReconciliation()}>
               {busy === 'reconciling' ? 'Closingâ€¦' : 'Close reconciliation evidence'}
             </button>
-          </div>
+          </div>}
         </section>
       ) : null}
     </div>

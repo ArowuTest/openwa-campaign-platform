@@ -33,6 +33,15 @@ import (
 // are fixtures, not authenticated browser sessions; the review and linked
 // purpose are provisioned through the real independent approval service.
 func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
+	runReviewedUpload(t, false)
+}
+
+func TestPostgreSQLOrganisationUploadExcludesWithdrawnAndSuppressed(t *testing.T) {
+	runReviewedUpload(t, true)
+}
+
+func runReviewedUpload(t *testing.T, organisationScope bool) {
+	t.Helper()
 	dsn := os.Getenv("POSTGRES_REVIEWED_UPLOAD_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("POSTGRES_REVIEWED_UPLOAD_DATABASE_URL is not set")
@@ -66,8 +75,12 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	orgs := organisation.NewService(&postgresrepo.OrganisationRepository{DB: db})
 	reviewService := consent.NewService(&postgresrepo.ConsentRepository{DB: db}).WithOrganisationReader(orgs)
 	digest := sha256.Sum256([]byte("Harmless independently reviewed synthetic consent evidence"))
+	scope, source, country, wording, fixture := consent.ReviewScopeSource, "client-secure-export", "GB", "v1", "upload-cohorts.csv"
+	if organisationScope {
+		scope, source, country, wording, fixture = consent.ReviewScopeOrganisation, "", "NG", "QA-v1", "qa-ng-upload.csv"
+	}
 	draft, err := reviewService.Create(ctx, consent.CreateInput{
-		OrganisationID: org, Scope: consent.ReviewScopeSource, SourceSystem: "client-secure-export", Name: "Reviewed upload QA", PurposeDescription: "Synthetic notifications", PurposeCode: "QA_PROMO", Channel: "WHATSAPP", ConsentSource: "Synthetic registration", CollectionMethod: "Explicit opt-in", ControllerRole: "Controller", WordingVersion: "v1", ExactConsentWording: "I agree to receive synthetic test notifications.", PrivacyNoticeVersion: "v1", PermittedMessageCategory: "Synthetic notifications", PermittedCountries: []string{"GB"}, PrivacyNoticeReviewed: true, OptOutProcessReviewed: true, SampleRecordsReviewed: true, SampleReviewNotes: "Reviewed synthetic records without identifiers.", ExternalEvidenceReferences: []consent.ExternalEvidenceReference{{Reference: "synthetic-proof.txt", SHA256Checksum: hex.EncodeToString(digest[:])}}, CreatedBy: maker,
+		OrganisationID: org, Scope: scope, SourceSystem: source, Name: "Reviewed upload QA", PurposeDescription: "Synthetic notifications", PurposeCode: "QA_PROMO", Channel: "WHATSAPP", ConsentSource: "Synthetic registration", CollectionMethod: "Explicit opt-in", ControllerRole: "Controller", WordingVersion: wording, ExactConsentWording: "I agree to receive synthetic test notifications.", PrivacyNoticeVersion: "v1", PermittedMessageCategory: "Synthetic notifications", PermittedCountries: []string{country}, PrivacyNoticeReviewed: true, OptOutProcessReviewed: true, SampleRecordsReviewed: true, SampleReviewNotes: "Reviewed synthetic records without identifiers.", ExternalEvidenceReferences: []consent.ExternalEvidenceReference{{Reference: "synthetic-proof.txt", SHA256Checksum: hex.EncodeToString(digest[:])}}, CreatedBy: maker,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -88,11 +101,11 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	}
 	catalogue := &consent.PurposeService{Repository: &postgresrepo.ConsentPurposeRepository{DB: db}}
 	page, err := catalogue.ListPage(ctx, org, approved.ID, true, 10, "")
-	if err != nil || len(page.Items) != 1 || page.Items[0].Code != "QA_PROMO" || page.Items[0].WordingVersion != "v1" {
+	if err != nil || len(page.Items) != 1 || page.Items[0].Code != "QA_PROMO" || page.Items[0].WordingVersion != wording {
 		t.Fatalf("approval did not provision exact selectable purpose: %+v %v", page, err)
 	}
 	purpose = page.Items[0].ID
-	payload, err := os.ReadFile("../../../docs/testing/fixtures/upload-cohorts.csv")
+	payload, err := os.ReadFile("../../../docs/testing/fixtures/" + fixture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,18 +116,23 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	uploads := &PostgreSQLUploadSessionRepository{DB: db}
 	service := &UploadSessionService{Repository: uploads, Store: store, PartSize: DefaultUploadPartSize, MaxFileSize: 2 << 30, SessionTTL: 24 * time.Hour, Clock: func() time.Time { return now }}
 	input := validUploadSessionInput()
-	input.DefaultCountryISO2 = "GB"
+	input.DefaultCountryISO2 = country
+	input.WordingVersion = wording
 	input.OrganisationID, input.ConsentReviewID, input.PurposeID, input.UploadedBy = org, approved.ID, purpose, maker
 	input.ClientRequestID = "reviewed-upload-" + org
 	input.ExpectedBytes = int64(len(payload))
 	input.Mapping = ColumnMapping{MSISDN: "msisdn"}
-	// Reject mismatched/missing source before a new upload accepts bytes.
-	for _, source := range []string{"other-source", ""} {
-		wrong := input
-		wrong.SourceSystem = source
-		wrong.ClientRequestID += "-wrong-" + source
-		if _, _, err := service.Create(ctx, wrong); !errors.Is(err, ErrImportApprovalEvidence) {
-			t.Fatalf("out-of-scope upload admitted: %q err=%v", source, err)
+	if organisationScope {
+		input.Mapping = ColumnMapping{MSISDN: "mobile", Country: "country"}
+	} else {
+		// Reject mismatched/missing source before a new upload accepts bytes.
+		for _, source := range []string{"other-source", ""} {
+			wrong := input
+			wrong.SourceSystem = source
+			wrong.ClientRequestID += "-wrong-" + source
+			if _, _, err := service.Create(ctx, wrong); !errors.Is(err, ErrImportApprovalEvidence) {
+				t.Fatalf("out-of-scope upload admitted: %q err=%v", source, err)
+			}
 		}
 	}
 	session, created, err := service.Create(ctx, input)
@@ -174,12 +192,14 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	}
 	// Isolated fault injection changes the review fixture, not immutable
 	// import metadata, to model a stale or inconsistent authority.
-	for _, source := range []string{"wrong-source", " "} {
-		exec("UPDATE consent_reviews SET source_system=$2 WHERE id=$1::uuid", approved.ID, source)
-		if _, err = imports.Approve(ctx, batch.ID, checker, batch.Version); !errors.Is(err, ErrImportApprovalEvidence) {
-			t.Fatalf("scope mismatch approved: %v", err)
+	if !organisationScope {
+		for _, source := range []string{"wrong-source", " "} {
+			exec("UPDATE consent_reviews SET source_system=$2 WHERE id=$1::uuid", approved.ID, source)
+			if _, err = imports.Approve(ctx, batch.ID, checker, batch.Version); !errors.Is(err, ErrImportApprovalEvidence) {
+				t.Fatalf("scope mismatch approved: %v", err)
+			}
+			exec("UPDATE consent_reviews SET source_system='client-secure-export' WHERE id=$1::uuid", approved.ID)
 		}
-		exec("UPDATE consent_reviews SET source_system='client-secure-export' WHERE id=$1::uuid", approved.ID)
 	}
 	exec("UPDATE consent_reviews SET expires_at=$2 WHERE id=$1::uuid", approved.ID, imports.Clock())
 	if _, err = imports.Approve(ctx, batch.ID, checker, batch.Version); !errors.Is(err, ErrImportApprovalEvidence) {
@@ -197,11 +217,13 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	}
 	merger := &PostgreSQLMergeRepository{DB: db}
 	mergeAt := now.Add(5 * time.Minute)
-	exec("UPDATE consent_reviews SET source_system='wrong-source' WHERE id=$1::uuid", approved.ID)
-	if _, err = merger.Merge(ctx, batch.ID, mergeAt); !errors.Is(err, ErrConsentBasis) {
-		t.Fatalf("out-of-scope merge admitted: %v", err)
+	if !organisationScope {
+		exec("UPDATE consent_reviews SET source_system='wrong-source' WHERE id=$1::uuid", approved.ID)
+		if _, err = merger.Merge(ctx, batch.ID, mergeAt); !errors.Is(err, ErrConsentBasis) {
+			t.Fatalf("out-of-scope merge admitted: %v", err)
+		}
+		exec("UPDATE consent_reviews SET source_system='client-secure-export' WHERE id=$1::uuid", approved.ID)
 	}
-	exec("UPDATE consent_reviews SET source_system='client-secure-export' WHERE id=$1::uuid", approved.ID)
 	exec("UPDATE consent_purposes SET code='OTHER_PURPOSE' WHERE id=$1::uuid", purpose)
 	if _, err = merger.Merge(ctx, batch.ID, mergeAt); !errors.Is(err, ErrConsentBasis) {
 		t.Fatalf("mismatched purpose merged: %v", err)
@@ -283,6 +305,40 @@ func TestPostgreSQLReviewedExternalEvidenceUploadMerge(t *testing.T) {
 	all := readGroup(1, 1)
 	if len(all) != 32 {
 		t.Fatalf("eligible=%d want=32", len(all))
+	}
+	if organisationScope {
+		ledger := consent.NewLedgerService(&postgresrepo.ConsentLedgerRepository{DB: db})
+		var grant, withdrawn, blocked string
+		var version int64
+		if err = db.QueryRowContext(ctx, "SELECT id::text,contact_id::text,version FROM consent_grants WHERE source_import_id=$1::uuid ORDER BY id LIMIT 1", batch.ID).Scan(&grant, &withdrawn, &version); err != nil {
+			t.Fatal(err)
+		}
+		if err = db.QueryRowContext(ctx, "SELECT contact_id::text FROM consent_grants WHERE source_import_id=$1::uuid AND contact_id<>$2::uuid ORDER BY id LIMIT 1", batch.ID, withdrawn).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if !all[withdrawn] || !all[blocked] {
+			t.Fatal("missing eligible control contacts")
+		}
+		if _, err = ledger.Withdraw(ctx, grant, consent.WithdrawInput{ActorID: checker, ExpectedVersion: version, Reason: "QA opt-out", SourceReference: "qa-opt-out"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, created, err := ledger.CreateSuppression(ctx, consent.SuppressionInput{ContactID: blocked, Scope: consent.SuppressionGlobal, Reason: "Synthetic global suppression", CreatedBy: checker, ClientRequestID: "qa-" + batch.ID, SourceReference: "qa-block"}); err != nil || !created {
+			t.Fatalf("suppression: %v", err)
+		}
+		if _, err = merger.Merge(ctx, batch.ID, mergeAt); err != nil {
+			t.Fatal(err)
+		}
+		eligible := readGroup(1, 1)
+		if len(eligible) != 30 || eligible[withdrawn] || eligible[blocked] {
+			t.Fatalf("eligible=%d, withdrawal or suppression was lost", len(eligible))
+		}
+		for id := range eligible {
+			if !all[id] {
+				t.Fatal("unrelated contact entered audience")
+			}
+		}
+		t.Log("NG upload: 34 rows, 32 valid, 1 duplicate, 1 invalid, 32 reconciled, 30 eligible after withdrawal and global suppression with merge replay")
+		return
 	}
 	union := map[string]bool{}
 	sizes := []int{}

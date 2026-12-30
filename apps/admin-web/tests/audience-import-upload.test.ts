@@ -61,9 +61,13 @@ test('upload request binds governed context and mapping without recipient data',
     originalFilename: 'audience.csv',
     expectedBytes: 123,
     templateVersion: 'audience-v1',
+    wordingVersion: 'QA-v1',
     updatePolicy: 'NEWEST_SOURCE',
     mapping: { msisdn: 'phone', country: 'country', state: '', lga: '', age: '', gender: '', worksheet: '' }
   });
+  assert.equal(payload.wordingVersion, 'QA-v1');
+  assert.equal(payload.templateVersion, 'audience-v1');
+  assert.throws(() => buildUploadSessionRequest({ ...payload, wordingVersion: ' ' }), /wording version/i);
   assert.equal(payload.sourceName, 'August registrations');
   assert.equal(payload.sourceSystem, 'CRM');
   assert.equal(payload.defaultCountryIso2, 'NG');

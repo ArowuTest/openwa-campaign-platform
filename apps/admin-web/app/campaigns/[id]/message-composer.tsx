@@ -100,6 +100,15 @@ function shortHash(value: string): string {
   return value ? value.slice(0, 12) + '…' : '—';
 }
 
+function checkMediaType(type: MessageType, mediaType: string) {
+  const mime = (mediaType ?? '').split(';')[0].trim().toLowerCase();
+  if (type === 'VIDEO' && !mime.startsWith('video/')) throw new Error('Select a video file for a video message.');
+  if (type === 'IMAGE_CAPTION' && !mime.startsWith('image/')) throw new Error('Select an image file for an image message.');
+  if (type === 'DOCUMENT' && (!mime || mime === 'application/octet-stream')) {
+    throw new Error('Select a document with a recognised file type.');
+  }
+}
+
 export function MessageComposer({
   campaign,
   onChanged
@@ -198,6 +207,7 @@ export function MessageComposer({
       }
       upload.set('rightsExpiresAt', parsed.toISOString());
     }
+    setAsset(undefined);
     setBusy('Scanning media');
     setNotice('');
     try {
@@ -207,6 +217,7 @@ export function MessageComposer({
       if (created.status !== 'CLEAN' || created.purpose !== 'MESSAGE_MEDIA') {
         throw new Error('The server did not return a clean governed message-media asset.');
       }
+      checkMediaType(messageType, created.mediaType);
       setAsset(created);
       setNotice('Media passed malware scanning and rights validation. Only the governed asset ID will be attached.');
       form.reset();
@@ -222,12 +233,16 @@ export function MessageComposer({
     const data = new FormData(event.currentTarget);
     const id = String(data.get('assetId') ?? '').trim();
     if (!id) return;
+    if (!canCreate || busy) return;
+    setAsset(undefined);
+    setNotice('');
     setBusy('Loading media');
     try {
       const value = await apiRequest<TrustedAssetMetadata>('/v1/assets/' + encodeURIComponent(id));
       if (value.purpose !== 'MESSAGE_MEDIA' || value.status !== 'CLEAN' || !value.rightsBasis || !value.rightsReference) {
         throw new Error('The asset is not currently eligible governed message media.');
       }
+      checkMediaType(messageType, value.mediaType);
       setAsset(value);
       setNotice('Existing governed media loaded. Rights and scan evidence remain server-authoritative.');
     } catch (error) {
@@ -372,7 +387,11 @@ export function MessageComposer({
           <form className="form-stack" onSubmit={createVersion}>
             <h3>Create immutable version</h3>
             <label>Message type
-              <select value={messageType} onChange={event => { setMessageType(event.target.value as MessageType); if (event.target.value === 'TEXT') setAsset(undefined); }}>
+              <select value={messageType} disabled={Boolean(busy)} onChange={event => {
+                  setMessageType(event.target.value as MessageType);
+                  setAsset(undefined);
+                  setNotice('');
+                }}>
                 <option value="TEXT">Text</option>
                 <option value="IMAGE_CAPTION">Image + caption</option>
                 <option value="VIDEO">Video</option>
@@ -395,16 +414,16 @@ export function MessageComposer({
 
           {messageType !== 'TEXT' ? (
             <div className="form-stack">
-              <form className="form-stack" onSubmit={uploadMedia}>
+              <form key={'uploadMedia-' + messageType} className="form-stack" onSubmit={uploadMedia} onChange={() => { setAsset(undefined); setNotice(''); }}>
                 <h3>Upload governed media</h3>
-                <label>Media file<input name="file" type="file" required accept={messageType === 'IMAGE_CAPTION' ? 'image/*' : messageType === 'VIDEO' ? 'video/*' : undefined} /></label>
-                <label>Rights basis<select name="rightsBasis" defaultValue="CLIENT_SUPPLIED"><option value="OWNED">Owned</option><option value="LICENSED">Licensed</option><option value="CLIENT_SUPPLIED">Client supplied</option><option value="PUBLIC_DOMAIN">Public domain</option></select></label>
-                <label>Rights evidence reference<input name="rightsReference" required minLength={3} maxLength={500} placeholder="Licence, client approval or ownership evidence reference" /></label>
-                <label>Rights expiry (optional)<input name="rightsExpiresAt" type="datetime-local" /></label>
+                <label>Media file<input disabled={Boolean(busy)} name="file" type="file" required accept={messageType === 'IMAGE_CAPTION' ? 'image/*' : messageType === 'VIDEO' ? 'video/*' : undefined} /></label>
+                <label>Rights basis<select disabled={Boolean(busy)} name="rightsBasis" defaultValue="CLIENT_SUPPLIED"><option value="OWNED">Owned</option><option value="LICENSED">Licensed</option><option value="CLIENT_SUPPLIED">Client supplied</option><option value="PUBLIC_DOMAIN">Public domain</option></select></label>
+                <label>Rights evidence reference<input disabled={Boolean(busy)} name="rightsReference" required minLength={3} maxLength={500} placeholder="Licence, client approval or ownership evidence reference" /></label>
+                <label>Rights expiry (optional)<input disabled={Boolean(busy)} name="rightsExpiresAt" type="datetime-local" /></label>
                 <button className="secondary" disabled={Boolean(busy)}>Upload, scan and govern media</button>
               </form>
-              <form className="form-stack" onSubmit={loadExistingAsset}>
-                <label>Existing governed asset ID<input name="assetId" placeholder="Trusted asset UUID" /></label>
+              <form key={'loadExistingAsset-' + messageType} className="form-stack" onSubmit={loadExistingAsset} onChange={() => { setAsset(undefined); setNotice(''); }}>
+                <label>Existing governed asset ID<input disabled={Boolean(busy)} name="assetId" placeholder="Trusted asset UUID" /></label>
                 <button className="secondary" disabled={Boolean(busy)}>Load existing media</button>
               </form>
               {asset ? (

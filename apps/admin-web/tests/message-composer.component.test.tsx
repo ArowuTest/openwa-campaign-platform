@@ -72,7 +72,11 @@ type MessageVersionFixture = {
   approvedAt?: string;
 };
 
-test('uploads rights-governed media and creates an immutable version without forwarding private storage fields', async () => {
+test.each([
+  ['IMAGE_CAPTION', 'creative.png', 'image/png'],
+  ['VIDEO', 'creative.mp4', 'video/mp4'],
+  ['DOCUMENT', 'creative.pdf', 'application/pdf']
+])('creates a governed %s version without forwarding private storage fields', async (type, filename, mediaType) => {
   const calls: Array<{ path: string; init: RequestInit }> = [];
   let versions: MessageVersionFixture[] = [];
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -84,22 +88,23 @@ test('uploads rights-governed media and creates an immutable version without for
     if (path === '/v1/assets?purpose=MESSAGE_MEDIA' && init.method === 'POST') {
       const body = init.body as FormData;
       expect(typeof body?.get).toBe('function');
+      expect((body.get('file') as File).type).toBe(mediaType);
       expect(body.get('rightsBasis')).toBe('LICENSED');
       expect(body.get('rightsReference')).toBe('licence/creative/001');
       return new Response(JSON.stringify({
-        id: 'asset-1', purpose: 'MESSAGE_MEDIA', originalFilename: 'creative.png', mediaType: 'image/png',
+        id: 'asset-1', purpose: 'MESSAGE_MEDIA', originalFilename: filename, mediaType,
         size: 10, sha256: 'a'.repeat(64), status: 'CLEAN', rightsBasis: 'LICENSED',
         rightsReference: 'licence/creative/001', version: 2, objectKey: 'private/must-not-render'
       }), { status: 201, headers: { 'content-type': 'application/json' } });
     }
     if (path === '/v1/campaigns/campaign-a/message-versions' && init.method === 'POST') {
       const body = JSON.parse(String(init.body));
-      expect(body).toMatchObject({ type: 'IMAGE_CAPTION', body: 'Hello {{first_name}}', mediaAssetId: 'asset-1' });
+      expect(body).toMatchObject({ type, body: 'Hello {{first_name}}', mediaAssetId: 'asset-1' });
       expect(body).not.toHaveProperty('objectKey');
       expect(body.variables).toEqual([{ name: 'first_name', dataType: 'PERSONAL', fallback: 'Customer' }]);
       versions = [{
-        id: 'message-1', campaignId: 'campaign-a', version: 1, type: 'IMAGE_CAPTION',
-        body: body.body, media: { assetId: 'asset-1', sha256: 'a'.repeat(64), mediaType: 'image/png', size: 10, scanStatus: 'CLEAN' },
+        id: 'message-1', campaignId: 'campaign-a', version: 1, type,
+        body: body.body, media: { assetId: 'asset-1', sha256: 'a'.repeat(64), mediaType, size: 10, scanStatus: 'CLEAN' },
         links: [], variables: body.variables, contentHash: 'b'.repeat(64), status: 'DRAFT',
         createdBy: 'maker', createdAt: '2026-10-10T00:00:00Z'
       }];
@@ -110,11 +115,11 @@ test('uploads rights-governed media and creates an immutable version without for
 
   render(<MessageComposer campaign={campaign()} onChanged={vi.fn(async () => {})} />);
   await screen.findByText('No message versions');
-  fireEvent.change(screen.getByLabelText('Message type'), { target: { value: 'IMAGE_CAPTION' } });
+  fireEvent.change(screen.getByLabelText('Message type'), { target: { value: type } });
 
   const uploadHeading = await screen.findByRole('heading', { name: 'Upload governed media' });
   const uploadForm = within(uploadHeading.closest('form') as HTMLFormElement);
-  const file = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'creative.png', { type: 'image/png' });
+  const file = new File(['mock bytes'], filename, { type: mediaType });
   fireEvent.change(uploadForm.getByLabelText('Media file'), { target: { files: [file] } });
   fireEvent.change(uploadForm.getByLabelText('Rights basis'), { target: { value: 'LICENSED' } });
   fireEvent.change(uploadForm.getByLabelText('Rights evidence reference'), { target: { value: 'licence/creative/001' } });
@@ -131,6 +136,40 @@ test('uploads rights-governed media and creates an immutable version without for
 
   await screen.findByText('Immutable message version 1 created.');
   expect(calls.some(call => call.path === '/v1/campaigns/campaign-a/message-versions' && call.init.method === 'POST')).toBe(true);
+});
+
+test('changing format or attempting an incompatible replacement clears the previous attachment', async () => {
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const path = String(input).replace('/api', '');
+    if (path.startsWith('/v1/campaigns/campaign-a/message-versions?')) return Response.json(envelope([]));
+    if (path === '/v1/assets/photo') return Response.json({
+      id: 'photo', purpose: 'MESSAGE_MEDIA', originalFilename: 'photo.png', mediaType: 'image/png',
+      size: 10, sha256: 'a'.repeat(64), status: 'CLEAN', rightsBasis: 'LICENSED', rightsReference: 'qa/001'
+    });
+    throw new Error('Unexpected request: ' + path);
+  });
+  render(<MessageComposer campaign={campaign()} onChanged={vi.fn(async () => {})} />);
+  await screen.findByText('No message versions');
+  const select = (value: string) => fireEvent.change(screen.getByLabelText('Message type'), { target: { value } });
+  const loadPhoto = () => {
+    fireEvent.change(screen.getByLabelText('Existing governed asset ID'), { target: { value: 'photo' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Load existing media' }));
+  };
+  const create = screen.getByRole('button', { name: 'Create message version' }) as HTMLButtonElement;
+  select('IMAGE_CAPTION');
+  loadPhoto();
+  await screen.findByText(/Existing governed media loaded/);
+  expect(create.disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText('Existing governed asset ID'), { target: { value: 'replacement' } });
+  expect(create.disabled).toBe(true);
+  loadPhoto();
+  await screen.findByText(/Existing governed media loaded/);
+  expect(create.disabled).toBe(false);
+  select('VIDEO');
+  expect(create.disabled).toBe(true);
+  loadPhoto();
+  await screen.findByText(/Select a video file/);
+  expect(create.disabled).toBe(true);
 });
 
 test('renders a server-masked preview and submits the selected draft for independent review', async () => {

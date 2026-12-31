@@ -27,6 +27,7 @@ type verifyMFARequest struct {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var input loginRequest
 	if err := httpx.DecodeJSON(w, r, 64<<10, &input); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "The login request is invalid.", nil)
@@ -34,6 +35,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.deps.Identity.LoginWithContext(r.Context(), input.Email, input.Password, authenticationAttempt(r, input.Email))
 	if err != nil {
+		if errors.Is(err, identity.ErrSetupExpired) {
+			httpx.WriteError(w, r, 403, "SETUP_EXPIRED", "Your invitation has expired. Ask your administrator for a new temporary password.", nil)
+			return
+		}
 		status := http.StatusUnauthorized
 		if errors.Is(err, identity.ErrAccountLocked) {
 			status = http.StatusTooManyRequests

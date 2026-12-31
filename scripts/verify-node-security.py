@@ -29,13 +29,16 @@ def validate_exception_register() -> list[str]:
 
 
 def run_audit(directory: Path, disable_workspaces: bool) -> dict:
-    command = ["npm", "audit", "--json"]
+    command = ["npm.cmd" if sys.platform == "win32" else "npm", "audit", "--json"]
     if disable_workspaces:
         command.insert(2, "--workspaces=false")
     result = subprocess.run(command, cwd=directory, text=True, capture_output=True, check=False)
     if not result.stdout.strip():
         raise RuntimeError(f"npm audit produced no JSON for {directory}: {result.stderr.strip()}")
-    return json.loads(result.stdout)
+    report = json.loads(result.stdout)
+    if result.returncode and not report.get("metadata", {}).get("vulnerabilities", {}).get("total"):
+        raise RuntimeError(f"npm audit failed for {directory.name} (exit {result.returncode})")
+    return report
 
 
 def main() -> int:
@@ -47,7 +50,10 @@ def main() -> int:
     if not args.structural_only:
         for name, directory, disable_workspaces in TARGETS:
             audit = run_audit(directory, disable_workspaces)
-            total = int(audit.get("metadata", {}).get("vulnerabilities", {}).get("total", 0))
+            total = audit.get("metadata", {}).get("vulnerabilities", {}).get("total")
+            if type(total) is not int or total < 0 or "error" in audit:
+                errors.append(f"{name} npm audit did not return a valid vulnerability count")
+                continue
             if total:
                 errors.append(f"{name} has {total} npm vulnerabilities")
     if errors:

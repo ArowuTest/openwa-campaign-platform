@@ -104,9 +104,17 @@ func (r *IdentityAdministrationRepository) CreateAccount(ctx context.Context, a 
 	if r == nil || r.DB == nil || r.Secrets == nil {
 		return errors.New("identity administration repository is not configured")
 	}
-	secret, err := r.Secrets.Seal("identity:totp:"+a.ID, totp)
-	if err != nil {
-		return err
+	var secret []byte
+	var expires *time.Time
+	if totp != "" {
+		value, err := r.Secrets.Seal("identity:totp:"+a.ID, totp)
+		if err != nil {
+			return err
+		}
+		secret = value
+	} else {
+		deadline := a.CreatedAt.Add(identity.SetupLifetime)
+		expires = &deadline
 	}
 	tx, err := r.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
@@ -123,7 +131,7 @@ func (r *IdentityAdministrationRepository) CreateAccount(ctx context.Context, a 
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO internal_user_credentials(user_id,password_hash,totp_secret_ciphertext) VALUES($1::uuid,$2,$3)`, a.ID, passwordHash, secret)
+	_, err = tx.ExecContext(ctx, `INSERT INTO internal_user_credentials(user_id,password_hash,totp_secret_ciphertext,setup_expires_at) VALUES($1::uuid,$2,$3,$4)`, a.ID, passwordHash, secret, expires)
 	if err != nil {
 		return err
 	}
@@ -185,10 +193,6 @@ func (r *IdentityAdministrationRepository) CompareAndSwapAccount(ctx context.Con
 	return tx.Commit()
 }
 func (r *IdentityAdministrationRepository) ResetCredentials(ctx context.Context, id, passwordHash, totp string, expected int64, actor, reason string, now time.Time) (identity.Account, error) {
-	secret, err := r.Secrets.Seal("identity:totp:"+id, totp)
-	if err != nil {
-		return identity.Account{}, err
-	}
 	tx, err := r.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return identity.Account{}, err
@@ -201,8 +205,15 @@ func (r *IdentityAdministrationRepository) ResetCredentials(ctx context.Context,
 	if a.Version != expected {
 		return identity.Account{}, identity.ErrAccountConflict
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE internal_user_credentials SET password_hash=$2,totp_secret_ciphertext=$3,credential_version=credential_version+1,failed_login_count=0,locked_until=NULL,password_changed_at=$4,updated_at=$4 WHERE user_id=$1::uuid`, id, passwordHash, secret, now)
+	credentials, err := tx.ExecContext(ctx, `UPDATE internal_user_credentials SET password_hash=$2,totp_secret_ciphertext=NULL,setup_expires_at=$3,setup_deadline=NULL,setup_digest=NULL,credential_version=credential_version+1,failed_login_count=0,locked_until=NULL,password_changed_at=$4,updated_at=$4 WHERE user_id=$1::uuid`, id, passwordHash, now.Add(identity.SetupLifetime), now)
 	if err != nil {
+		return identity.Account{}, err
+	}
+	if n, e := credentials.RowsAffected(); e != nil || n != 1 {
+		return identity.Account{}, identity.ErrAccountConflict
+	}
+	// Pending setup blocks Authenticate immediately. The service revokes and counts sessions.
+	if _, err := tx.ExecContext(ctx, `UPDATE internal_mfa_challenges SET used_at=$2 WHERE user_id=$1::uuid AND used_at IS NULL`, id, now); err != nil {
 		return identity.Account{}, err
 	}
 	a.Version++

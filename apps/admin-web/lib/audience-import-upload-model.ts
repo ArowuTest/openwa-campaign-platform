@@ -20,6 +20,7 @@ export type UploadSessionRequestInput = {
   originalFilename: string;
   expectedBytes: number;
   templateVersion: string;
+  wordingVersion: string;
   updatePolicy: 'INSERT_ONLY' | 'FILL_NULL' | 'NEWEST_SOURCE' | 'TRUSTED_SOURCE' | 'MANUAL_CONFLICT';
   mapping: AudienceImportColumnMapping;
 };
@@ -136,6 +137,8 @@ export function buildUploadSessionRequest(input: UploadSessionRequestInput): Upl
   const purposeId = String(input.purposeId ?? '').trim();
   const sourceName = String(input.sourceName ?? '').trim();
   const originalFilename = String(input.originalFilename ?? '').trim();
+  const wordingVersion = String(input.wordingVersion ?? '').trim();
+  if (!wordingVersion) throw new Error('Approved wording version is required');
   const templateVersion = String(input.templateVersion ?? '').trim();
   const msisdn = String(input.mapping?.msisdn ?? '').trim();
   if (!organisationId) throw new Error('Organisation is required');
@@ -168,7 +171,7 @@ export function buildUploadSessionRequest(input: UploadSessionRequestInput): Upl
       gender: String(input.mapping.gender ?? '').trim()
     },
     channel: 'WHATSAPP',
-    wordingVersion: 'v1'
+    wordingVersion
   };
 }
 

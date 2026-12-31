@@ -19,6 +19,9 @@ const (
 )
 
 type User struct {
+	SetupExpiresAt   *time.Time          `json:"-"`
+	SetupDigest      []byte              `json:"-"`
+	SetupDeadline    *time.Time          `json:"-"`
 	ID               string              `json:"id"`
 	Email            string              `json:"email"`
 	DisplayName      string              `json:"displayName"`

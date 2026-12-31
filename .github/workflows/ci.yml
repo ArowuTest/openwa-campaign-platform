@@ -101,6 +101,14 @@ jobs:
           set -o pipefail
           go test -count=1 -v ./internal/persistence/postgres -run '^TestPostgreSQLConsentReviewServiceAcceptsProductionShapedDraft$' | tee consent-draft.log
           grep -F -- '--- PASS: TestPostgreSQLConsentReviewServiceAcceptsProductionShapedDraft' consent-draft.log
+      - name: Verify atomic approved consent-purpose lifecycle with PostgreSQL
+        env:
+          CGO_ENABLED: '1'
+          POSTGRES_CONSENT_REVIEW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/campaign_platform?sslmode=disable&options=-crole%3Dcampaign_control_api
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./internal/persistence/postgres -run '^TestPostgreSQLReviewApprovalProvisionsImmutablePurpose$' | tee consent-purpose.log
+          grep -F -- '--- PASS: TestPostgreSQLReviewApprovalProvisionsImmutablePurpose' consent-purpose.log
       - name: Verify reviewed upload partitioning with PostgreSQL
         env:
           CGO_ENABLED: '1'

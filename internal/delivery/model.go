@@ -238,7 +238,7 @@ func Apply(recipient Recipient, event Event) (Recipient, bool, error) {
 		submitted := occurred
 		recipient.SubmittedAt = &submitted
 	}
-	if failureStatus(next) || next == StatusUnknown {
+	if failureStatus(next) || next == StatusUnknown || next == StatusSuppressedBeforeSend || next == StatusCancelled {
 		recipient.LastErrorCode = event.ErrorCode
 		recipient.LastErrorDetail = event.ErrorDetail
 	}

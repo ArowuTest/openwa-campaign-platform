@@ -17,7 +17,7 @@ func TestAdministrationProvisionUpdateResetAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.Account.Status != StatusInvited || created.TOTPSecret == "" || created.Account.Version != 1 {
+	if created.Account.Status != StatusInvited || created.Account.Version != 1 {
 		t.Fatalf("unexpected provisioned account: %+v", created)
 	}
 	updated, err := service.Update(context.Background(), created.Account.ID, UpdateAccountInput{DisplayName: "Alice Operator", Status: StatusActive, RoleCodes: []string{"CAMPAIGN_OPERATOR"}, MFARequired: true, ExpectedVersion: 1, ActorID: "admin-1", Reason: "activate after verification"})
@@ -31,7 +31,7 @@ func TestAdministrationProvisionUpdateResetAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reset.Account.Version != 3 || reset.TOTPSecret == "" {
+	if reset.Account.Version != 3 {
 		t.Fatalf("unexpected reset: %+v", reset)
 	}
 }

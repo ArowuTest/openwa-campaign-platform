@@ -72,7 +72,6 @@ type ResetCredentialInput struct {
 
 type ProvisionedAccount struct {
 	Account         Account `json:"account"`
-	TOTPSecret      string  `json:"totpSecret"`
 	SessionsRevoked int     `json:"sessionsRevoked,omitempty"`
 }
 
@@ -142,10 +141,7 @@ func (s *AdministrationService) Create(ctx context.Context, input CreateAccountI
 	if err != nil {
 		return ProvisionedAccount{}, err
 	}
-	totp, err := generateTOTPSecret()
-	if err != nil {
-		return ProvisionedAccount{}, err
-	}
+	const totp = ""
 	identifier, err := id.New()
 	if err != nil {
 		return ProvisionedAccount{}, err
@@ -155,7 +151,7 @@ func (s *AdministrationService) Create(ctx context.Context, input CreateAccountI
 	if err := s.repository.CreateAccount(ctx, account, passwordHash, totp, strings.TrimSpace(input.ActorID), strings.TrimSpace(input.Reason)); err != nil {
 		return ProvisionedAccount{}, err
 	}
-	return ProvisionedAccount{Account: account, TOTPSecret: totp}, nil
+	return ProvisionedAccount{Account: account}, nil
 }
 func (s *AdministrationService) Update(ctx context.Context, accountID string, input UpdateAccountInput) (Account, error) {
 	if s == nil || s.repository == nil {
@@ -217,10 +213,7 @@ func (s *AdministrationService) ResetCredentials(ctx context.Context, accountID 
 	if err != nil {
 		return ProvisionedAccount{}, err
 	}
-	totp, err := generateTOTPSecret()
-	if err != nil {
-		return ProvisionedAccount{}, err
-	}
+	const totp = ""
 	account, err := s.repository.ResetCredentials(ctx, strings.TrimSpace(accountID), hash, totp, input.ExpectedVersion, strings.TrimSpace(input.ActorID), strings.TrimSpace(input.Reason), s.clock().UTC())
 	if err != nil {
 		return ProvisionedAccount{}, err
@@ -229,7 +222,7 @@ func (s *AdministrationService) ResetCredentials(ctx context.Context, accountID 
 	if err != nil {
 		return ProvisionedAccount{}, err
 	}
-	return ProvisionedAccount{Account: account, TOTPSecret: totp, SessionsRevoked: revoked}, nil
+	return ProvisionedAccount{Account: account, SessionsRevoked: revoked}, nil
 }
 func (s *AdministrationService) Unlock(ctx context.Context, accountID string, expected int64, actor, reason string) (Account, error) {
 	if s == nil || s.repository == nil {
@@ -314,6 +307,7 @@ type memoryLoginState struct {
 }
 
 type MemoryAdministrationRepository struct {
+	setup           map[string]setupState
 	mu              sync.Mutex
 	accounts        map[string]Account
 	byEmail         map[string]string
@@ -362,7 +356,7 @@ var builtinRoleDefinitions = map[string]RoleDefinition{
 
 func NewMemoryAdministrationRepository(roles ...string) *MemoryAdministrationRepository {
 	r := &MemoryAdministrationRepository{
-		accounts: map[string]Account{}, byEmail: map[string]string{}, passwords: map[string]string{}, totp: map[string]string{},
+		setup: map[string]setupState{}, accounts: map[string]Account{}, byEmail: map[string]string{}, passwords: map[string]string{}, totp: map[string]string{},
 		roles: map[string]struct{}{}, roleDefinitions: map[string]RoleDefinition{}, rolePermissions: map[string][]string{}, loginState: map[string]memoryLoginState{},
 	}
 	for _, value := range roles {
@@ -445,6 +439,9 @@ func (r *MemoryAdministrationRepository) CreateAccount(_ context.Context, accoun
 	r.byEmail[account.Email] = account.ID
 	r.passwords[account.ID] = passwordHash
 	r.totp[account.ID] = totp
+	if totp == "" {
+		r.setup[account.ID] = setupState{expires: account.CreatedAt.Add(SetupLifetime)}
+	}
 	return nil
 }
 func (r *MemoryAdministrationRepository) CompareAndSwapAccount(_ context.Context, account Account, expected int64, _, _ string) error {
@@ -482,6 +479,7 @@ func (r *MemoryAdministrationRepository) ResetCredentials(_ context.Context, id,
 	r.accounts[id] = cloneAccount(account)
 	r.passwords[id] = passwordHash
 	r.totp[id] = totp
+	r.setup[id] = setupState{expires: now.Add(SetupLifetime)}
 	r.loginState[id] = memoryLoginState{}
 	return cloneAccount(account), nil
 }
@@ -559,7 +557,13 @@ func (r *MemoryAdministrationRepository) userLocked(id string) (User, error) {
 		}
 	}
 	state := r.loginState[id]
-	return User{ID: account.ID, Email: account.Email, DisplayName: account.DisplayName, Status: account.Status, PasswordHash: r.passwords[id], TOTPSecret: r.totp[id], MFARequired: account.MFARequired, Permissions: permissions, FailedLoginCount: state.failed, LockedUntil: state.lockedUntil, LastLoginAt: account.LastLoginAt}, nil
+	u := User{ID: account.ID, Email: account.Email, DisplayName: account.DisplayName, Status: account.Status, PasswordHash: r.passwords[id], TOTPSecret: r.totp[id], MFARequired: account.MFARequired, Permissions: permissions, FailedLoginCount: state.failed, LockedUntil: state.lockedUntil, LastLoginAt: account.LastLoginAt}
+	if st, ok := r.setup[id]; ok {
+		u.SetupExpiresAt = &st.expires
+		u.SetupDeadline = &st.deadline
+		u.SetupDigest = st.digest
+	}
+	return u, nil
 }
 func (r *MemoryAdministrationRepository) Save(_ context.Context, user User) error {
 	r.mu.Lock()

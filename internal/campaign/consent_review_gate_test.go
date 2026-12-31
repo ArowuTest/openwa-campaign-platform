@@ -57,3 +57,31 @@ func TestCampaignSafetyActionsRemainAvailableAfterReviewInvalidation(t *testing.
 		t.Fatalf("status=%s", cancelled.Status)
 	}
 }
+
+func TestCampaignConsentBindsApprovedPurpose(t *testing.T) {
+	svc, _, purposes, reviews, _, _, entity := draftService(t)
+	svc.WithConsentReviews(consentReviewGateStub{})
+	expiry := svc.clock().Add(time.Hour)
+	reviews.value.ExpiresAt = &expiry
+	reviews.value.Status = "APPROVED"
+	reviews.value.PurposeCode = "EVENT"
+	purposes.value.Code = "EVENT"
+	ctx := context.Background()
+	if err := svc.validateConsentReview(ctx, entity); err != nil {
+		t.Fatal(err)
+	}
+	purposes.value.Code = "OTHER"
+	if err := svc.validateConsentReview(ctx, entity); err == nil {
+		t.Fatal("different purpose code accepted")
+	}
+	purposes.value.Code = "EVENT"
+	purposes.value.WordingVersion = "changed"
+	if err := svc.validateConsentReview(ctx, entity); err == nil {
+		t.Fatal("different wording accepted")
+	}
+	purposes.value.WordingVersion = reviews.value.WordingVersion
+	purposes.value.ConsentReviewID = "different"
+	if err := svc.validateConsentReview(ctx, entity); err == nil {
+		t.Fatal("different review accepted")
+	}
+}

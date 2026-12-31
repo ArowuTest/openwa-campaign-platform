@@ -24,6 +24,27 @@ paths:
         '200': { description: MFA challenge or authenticated session }
         '401': { description: Credentials could not be verified }
         '429': { description: Account temporarily locked }
+  /auth/setup:
+    post:
+      operationId: completeOperatorSetup
+      summary: Set a permanent password and confirm the first authenticator code
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, token, password, code]
+              properties:
+                email: { type: string, format: email }
+                token: { type: string, writeOnly: true }
+                password: { type: string, writeOnly: true, minLength: 20 }
+                code: { type: string, writeOnly: true }
+      responses:
+        '204': { description: Setup completed and session cookies issued }
+        '400': { description: Invalid request or password }
+        '401': { description: Invalid code or unavailable setup }
   /auth/mfa/verify:
     post:
       operationId: verifyMFA
@@ -1151,7 +1172,21 @@ paths:
       responses:
         '200': { description: Decision recorded }
         '404': { $ref: '#/components/responses/NotFound' }
-        '422': { $ref: '#/components/responses/ValidationError' }
+        '409':
+          description: Review version conflict or inactive organisation
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Independent reviewer required (CONSENT_INDEPENDENT_REVIEWER_REQUIRED), or safe decision validation (CONSENT_DECISION_INVALID).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '500':
+          description: Unexpected failure with a redacted diagnostic and request reference
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /audience-imports/preview:
     post:
       operationId: previewAudienceImport
@@ -2094,6 +2129,11 @@ paths:
         '400': { description: Invalid governed upload request }
         '409': { description: Idempotency key reused with different upload metadata }
         '413': { description: Source exceeds configured upload limit }
+        '422':
+          description: Current approved consent basis required (AUDIENCE_UPLOAD_CONSENT_REQUIRED)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '503': { description: Resumable upload is unavailable }
   /audience-import-upload-sessions/{id}:
     get:
@@ -2957,6 +2997,73 @@ paths:
       summary: registerSenderNode
       responses:
         '200': { description: Request completed }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Permission denied }
+  /campaign-options/sender-pools:
+    get:
+      operationId: listCampaignSenderPools
+      summary: List active sender choices for campaign writers
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: cursor, in: query, required: false, schema: { type: string }, description: Opaque continuation token returned by the previous page. }
+      responses:
+        '200':
+          description: Request completed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, count, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name, status, organisationId]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        status: { const: ACTIVE }
+                        organisationId: { type: string }
+                  count: { type: integer, minimum: 0 }
+                  nextCursor: { type: string }
+                  hasMore: { type: boolean }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Permission denied }
+  /campaign-options/gateway-pools:
+    get:
+      operationId: listCampaignGatewayPools
+      summary: List active gateway choices for campaign writers
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: cursor, in: query, required: false, schema: { type: string }, description: Opaque continuation token returned by the previous page. }
+      responses:
+        '200':
+          description: Request completed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, count, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name, status, engine, adapterVersion]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        status: { const: ACTIVE }
+                        engine: { type: string }
+                        adapterVersion: { type: string }
+                  count: { type: integer, minimum: 0 }
+                  nextCursor: { type: string }
+                  hasMore: { type: boolean }
         '400': { description: Invalid request }
         '401': { description: Authentication required }
         '403': { description: Permission denied }

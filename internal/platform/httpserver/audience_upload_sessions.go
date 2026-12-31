@@ -258,6 +258,8 @@ func (s *Server) writeAudienceUploadError(w http.ResponseWriter, r *http.Request
 	switch {
 	case errors.Is(err, importer.ErrUploadSessionNotFound):
 		httpx.WriteError(w, r, http.StatusNotFound, "AUDIENCE_UPLOAD_SESSION_NOT_FOUND", "The upload session was not found.", nil)
+	case errors.Is(err, importer.ErrImportApprovalEvidence):
+		httpx.WriteError(w, r, http.StatusUnprocessableEntity, "AUDIENCE_UPLOAD_CONSENT_REQUIRED", "Choose an active organisation and a current approved consent review, matching purpose, wording, channel and source.", nil)
 	case errors.Is(err, importer.ErrUploadSessionReplayConflict):
 		httpx.WriteError(w, r, http.StatusConflict, "AUDIENCE_UPLOAD_REPLAY_CONFLICT", "The upload request key was already used with different source metadata.", nil)
 	case errors.Is(err, importer.ErrUploadSessionConflict):

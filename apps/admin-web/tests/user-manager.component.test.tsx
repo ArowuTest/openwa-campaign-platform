@@ -78,11 +78,14 @@ test('loads the server role catalogue and provisions a named user without persis
   fireEvent.change(view.getByLabelText('Email'), { target: { value: 'finance@example.test' } });
   fireEvent.change(view.getByLabelText('Display name'), { target: { value: 'Finance Operator' } });
   fireEvent.change(view.getByLabelText('Temporary password'), { target: { value: 'temporary-password-long-enough' } });
+  expect(password.getAttribute('type')).toBe('password');
+  fireEvent.click(view.getByLabelText('Show temporary password'));
+  expect(password.getAttribute('type')).toBe('text');
   fireEvent.click(view.getByLabelText('Finance user'));
   fireEvent.change(view.getByLabelText('Provisioning reason'), { target: { value: 'Approved finance operations onboarding' } });
   fireEvent.click(view.getByRole('button', { name: 'Provision user' }));
+  expect(password.getAttribute('type')).toBe('password');
 
-  expect((await screen.findByLabelText('One-time MFA enrolment secret')).textContent).toBe('JBSWY3DPEHPK3PXP');
   expect(await screen.findByText(/Internal user provisioned/)).toBeTruthy();
   expect((view.getByLabelText('Temporary password') as HTMLInputElement).value).toBe('');
   const createCall = calls.find((call) => call.path === '/v1/admin/users' && call.method === 'POST');
@@ -93,7 +96,6 @@ test('loads the server role catalogue and provisions a named user without persis
     reason: 'Approved finance operations onboarding'
   });
 
-  fireEvent.click(screen.getByRole('button', { name: 'Dismiss secret' }));
   expect(screen.queryByLabelText('One-time MFA enrolment secret')).toBeNull();
 });
 
@@ -176,7 +178,7 @@ test('operator session replacement and permission loss discard the one-time MFA 
   fireEvent.click(controls.getByLabelText('Finance user'));
   fireEvent.change(controls.getByLabelText('Provisioning reason'), { target: { value: 'Approved finance operations onboarding' } });
   fireEvent.click(controls.getByRole('button', { name: 'Provision user' }));
-  expect(await screen.findByLabelText('One-time MFA enrolment secret')).toBeTruthy();
+  expect(await screen.findByText(/Internal user provisioned/)).toBeTruthy();
 
   auth.session = { id: 'second-admin', sessionId: 'second-session', permissions: ['identity.admin'] };
   view.rerender(<UserManager />);

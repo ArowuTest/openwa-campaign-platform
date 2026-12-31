@@ -13,6 +13,7 @@ import {
   countFilterRules,
   createFilterGroupNode,
   createRule,
+  filterGroupsEqual,
   filterGroupDepth,
   hydrateEditableFilterGroup,
   maxFilterGroupDepth,
@@ -178,7 +179,7 @@ function readableDefinition(group: EditableFilterGroup, definitions: readonly Fi
   return parts.join(' ' + group.join + ' ');
 }
 
-export function FilterBuilder() {
+export function FilterBuilder({ uploadId, segmentId }: { uploadId?: string; segmentId?: string }) {
   const [definitions, setDefinitions] = useState<FilterDefinition[]>([]);
   const [root, setRoot] = useState<EditableFilterGroup>(() => createFilterGroupNode(1));
   const [countries, setCountries] = useState<GeographyItem[]>([]);
@@ -269,12 +270,31 @@ export function FilterBuilder() {
           '/v1/organisations?limit=500' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')
         ),
         20
-      )
-    ]).then(([definitionPayload, countryPayload, organisationItems]) => {
+      ),
+      uploadId && segmentId ? Promise.all([
+        apiRequest<{ id: string; organisationId: string; purposeId: string; status: string }>('/v1/audience-imports/' + uploadId),
+        apiRequest<SavedSegment>('/v1/segments/' + segmentId)
+      ]) : undefined
+    ]).then(([definitionPayload, countryPayload, organisationItems, prepared]) => {
       if (cancelled) return;
       const authoritative = requireAuthoritativeCatalogue(definitionPayload.items, countryPayload.items);
       const initial = createFilterGroupNode(1);
-      const seeded = addRuleToGroup(initial, initial.id, createRule(authoritative.definitions[0], 2));
+      let seeded = addRuleToGroup(initial, initial.id, createRule(authoritative.definitions[0], 2));
+      if (prepared) {
+        const [batch, segment] = prepared;
+        if (batch.id !== uploadId || !['COMPLETED', 'COMPLETED_WITH_EXCEPTIONS'].includes(batch.status) ||
+          !organisationItems.some(item => item.id === batch.organisationId && item.status === 'ACTIVE') ||
+          segment.id !== segmentId || segment.organisationId !== batch.organisationId || segment.status !== 'ACTIVE' ||
+          !filterGroupsEqual(segment.definition, { join: 'AND', rules: [
+            { definitionCode: 'IMPORT_COHORT', operator: 'equals', values: [batch.id + '/1/1'] }
+          ] })) throw new Error('The saved group no longer matches the completed upload. Reopen the upload.');
+        seeded = hydrateEditableFilterGroup(segment.definition).group;
+        setOrganisationId(batch.organisationId);
+        setPurposeId(batch.purposeId);
+        setLoadedSegmentId(segment.id);
+        setSegmentName(segment.name);
+        setSegmentDescription(segment.description ?? '');
+      }
       setDefinitions(authoritative.definitions);
       setCountries(authoritative.countries);
       setOrganisations(organisationItems.filter((item) => item.status === 'ACTIVE'));
@@ -298,7 +318,7 @@ export function FilterBuilder() {
       });
     });
     return () => { cancelled = true; };
-  }, [catalogueAttempt]);
+  }, [catalogueAttempt, uploadId, segmentId]);
 
   useEffect(() => {
     if (!organisationId) return;
@@ -311,7 +331,7 @@ export function FilterBuilder() {
       20
     ).then((items) => {
       if (!cancelled) {
-        setPurposes(items.filter((item) => item.active && item.channel === 'WHATSAPP'));
+        setPurposes(items.filter((item) => item.organisationId === organisationId && item.active && item.channel === 'WHATSAPP'));
       }
     }).catch((cause) => {
       if (!cancelled) setEstimate({
@@ -841,6 +861,7 @@ export function FilterBuilder() {
               {purposes.map((item) => <option value={item.id} key={item.id}>{item.code} — {item.name}</option>)}
             </select>
           </label>
+          {purposeId && !selectedPurpose && <small role="status">Waiting for an active matching WhatsApp purpose. If unavailable, review the upload before continuing.</small>}
           {selectedPurpose ? <small>{selectedPurpose.description || selectedPurpose.name} · wording {selectedPurpose.wordingVersion}</small> : null}
           <label>Channel<input value="WHATSAPP" readOnly aria-readonly="true" /></label>
           <button
@@ -851,7 +872,7 @@ export function FilterBuilder() {
               validation.state !== 'valid' ||
               (estimate.state === 'loading' || estimate.state === 'pending') ||
               !organisationId ||
-              !purposeId ||
+              !selectedPurpose ||
               !definitionPayload
             }
           >

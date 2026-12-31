@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"campaign-platform/internal/delivery"
+	"campaign-platform/internal/jobs"
 	_ "campaign-platform/internal/persistence/database"
 )
 
@@ -98,6 +99,11 @@ func TestPostgreSQLFinalEligibilityHoldsQueuedWorkAtEverySafetyBoundary(t *testi
 
 func seedFinalEligibilityFixture(t *testing.T, ctx context.Context, db *sql.DB) finalEligibilityFixture {
 	t.Helper()
+	return seedEligibilityAt(t, ctx, db, time.Date(2026, 8, 8, 10, 30, 0, 0, time.UTC))
+}
+
+func seedEligibilityAt(t *testing.T, ctx context.Context, db *sql.DB, asOf time.Time) finalEligibilityFixture {
+	t.Helper()
 	ids := make([]string, 9)
 	args := make([]any, len(ids))
 	for i := range ids {
@@ -108,7 +114,6 @@ func seedFinalEligibilityFixture(t *testing.T, ctx context.Context, db *sql.DB) 
 	}
 	orgID, purposeID, contactID, campaignID := ids[0], ids[1], ids[2], ids[3]
 	reviewID, messageID, snapshotID, actorID, recipientID := ids[4], ids[5], ids[6], ids[7], ids[8]
-	asOf := time.Date(2026, 8, 8, 10, 30, 0, 0, time.UTC)
 	if _, err := db.ExecContext(ctx, `INSERT INTO internal_users(id,email,display_name,status,mfa_required) VALUES($1::uuid,$2,'Eligibility Evidence Actor','DISABLED',false)`, actorID, "eligibility-"+actorID+"@internal.invalid"); err != nil {
 		t.Fatal(err)
 	}
@@ -200,4 +205,128 @@ func TestPostgreSQLFinalEligibilityRequiresMatchingOrganisationPurposeAndChannel
 		t.Fatal(err)
 	}
 	assertReason("NO_ACTIVE_CONSENT")
+}
+
+func TestPostgreSQLFinalEligibilityRechecksReviewScope(t *testing.T) {
+	dsn := os.Getenv("POSTGRES_FINAL_ELIGIBILITY_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("POSTGRES_FINAL_ELIGIBILITY_DATABASE_URL is not set")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	f := seedFinalEligibilityFixture(t, ctx, db)
+	gate := &PostgreSQLFinalEligibility{DB: db}
+	check := func(reason string) {
+		t.Helper()
+		decision, err := gate.Check(ctx, f.Recipient, f.AsOf)
+		if err != nil || decision.Eligible != (reason == "") || decision.Reason != reason {
+			t.Fatalf("want %q got %+v err=%v", reason, decision, err)
+		}
+	}
+	update := func(query string, id string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("")
+	update(`UPDATE consent_grants SET wording_version='other' WHERE id=$1`, f.GrantID)
+	check("CONSENT_BASIS_MISMATCH")
+	update(`UPDATE consent_grants SET wording_version='v1' WHERE id=$1`, f.GrantID)
+	check("")
+	const review = ` WHERE id=(SELECT consent_review_id FROM campaigns WHERE id=$1)`
+	update(`UPDATE consent_reviews SET permitted_country_iso2=ARRAY['NG']::char(2)[]`+review, f.CampaignID)
+	check("CONSENT_COUNTRY_RESTRICTED")
+	update(`UPDATE consent_reviews SET permitted_country_iso2='{}',review_scope='SOURCE',source_system='specific-export'`+review, f.CampaignID)
+	check("CONSENT_SOURCE_MISMATCH")
+	var importID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO audience_imports(organisation_id,consent_review_id,purpose_id,channel,wording_version,source_name,source_system,object_key,original_filename,file_sha256,byte_size,mapping,status,detected_media_type,template_version,update_policy,malware_scan_status,content_signature_valid,client_request_id,uploaded_by)
+ SELECT organisation_id,consent_review_id,purpose_id,'WHATSAPP','v1','QA export','specific-export','imports/'||id::text,'offline.csv',repeat('a',64),100,'{}'::jsonb,'COMPLETED','text/csv','v1','NEWEST_SOURCE','CLEAN',true,'source-test-'||id::text,$2 FROM campaigns WHERE id=$1 RETURNING id`, f.CampaignID, f.ActorID).Scan(&importID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE consent_grants SET source_type='AUDIENCE_IMPORT',source_import_id=$2 WHERE id=$1`, f.GrantID, importID); err != nil {
+		t.Fatal(err)
+	}
+	check("")
+	update(`UPDATE consent_reviews SET source_system='another-export'`+review, f.CampaignID)
+	check("CONSENT_SOURCE_MISMATCH")
+	update(`UPDATE consent_reviews SET source_system='specific-export'`+review, f.CampaignID)
+	update(`UPDATE audience_imports SET status='ROLLED_BACK' WHERE id=$1`, importID)
+	check("CONSENT_SOURCE_MISMATCH")
+	update(`UPDATE audience_imports SET status='COMPLETED' WHERE id=$1`, importID)
+	update(`UPDATE consent_reviews SET review_scope='ORGANISATION',source_system=NULL`+review, f.CampaignID)
+	check("")
+	update(`UPDATE consent_purposes SET active=false WHERE id=$1`, f.PurposeID)
+	check("CONSENT_REVIEW_INVALID")
+	update(`UPDATE consent_purposes SET active=true WHERE id=$1`, f.PurposeID)
+	other := seedFinalEligibilityFixture(t, ctx, db)
+	if _, err := db.ExecContext(ctx, `UPDATE consent_reviews SET review_scope='CAMPAIGN',campaign_id=$2`+review, f.CampaignID, other.CampaignID); err != nil {
+		t.Fatal(err)
+	}
+	check("CONSENT_REVIEW_INVALID")
+	update(`UPDATE consent_reviews SET campaign_id=$1`+review, f.CampaignID)
+	check("")
+	update(`UPDATE consent_reviews SET status='REVOKED',revoked_at=now(),revoked_by=reviewed_by,revoke_reason='QA authority withdrawn'`+review, f.CampaignID)
+	check("CONSENT_REVIEW_INVALID")
+}
+
+// Run the actual eligibility query on both sides of material loading. Only
+// the delivery ledger, payload and gateway are in memory.
+func TestPostgreSQLFinalEligibilityDuringDispatchReplay(t *testing.T) {
+	dsn := os.Getenv("POSTGRES_FINAL_ELIGIBILITY_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("POSTGRES_FINAL_ELIGIBILITY_DATABASE_URL is not set")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		name   string
+		change bool
+		calls  int
+		status delivery.Status
+	}{
+		{"accepted_once", false, 1, delivery.StatusGatewayAccepted},
+		{"changed_during_load", true, 0, delivery.StatusSuppressedBeforeSend},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := seedFinalEligibilityFixture(t, ctx, db)
+			ledger := delivery.NewService(delivery.NewMemoryRepository(f.Recipient))
+			gateway := &gatewayStub{result: GatewayResult{Accepted: true, ProviderMessageID: "offline-only", AcceptedAt: f.AsOf}}
+			loads := 0
+			loader := loaderFunc(func(ctx context.Context, r delivery.Recipient) (Material, error) {
+				loads++
+				if tc.change {
+					if _, err := db.ExecContext(ctx, `UPDATE consent_grants SET wording_version='drift' WHERE id=$1`, f.GrantID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return validLoader()(ctx, r)
+			})
+			h := &Handler{Ledger: ledger, Materials: loader, Eligibility: &PostgreSQLFinalEligibility{DB: db}, Gateway: gateway, Clock: func() time.Time { return f.AsOf }}
+			job, err := jobs.NewJob(jobs.EnqueueInput{Type: JobType, DedupKey: "dispatch:" + f.Recipient.ID, Payload: JobPayload{CampaignRecipientID: f.Recipient.ID}}, f.AsOf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 1; i <= 2; i++ {
+				job.AttemptCount = i
+				if err := h.Handle(ctx, job); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := ledger.Get(ctx, f.Recipient.ID)
+			if err != nil || got.Status != tc.status || gateway.calls != tc.calls || loads != 1 {
+				t.Fatalf("status=%v calls=%d loads=%d err=%v", got.Status, gateway.calls, loads, err)
+			}
+		})
+	}
 }

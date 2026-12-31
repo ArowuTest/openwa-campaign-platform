@@ -210,7 +210,7 @@ func NewReview(input CreateInput, now time.Time) (Review, error) {
 	if input.CollectionPeriodFrom != nil && input.CollectionPeriodTo != nil && input.CollectionPeriodTo.Before(*input.CollectionPeriodFrom) {
 		return Review{}, &InputError{Field: "collectionPeriodTo", Reason: "collection period end precedes start"}
 	}
-	externalEvidence, err := normalizeExternalEvidence(input.ExternalEvidenceReferences)
+	externalEvidence, err := NormalizeExternalEvidence(input.ExternalEvidenceReferences)
 	if err != nil {
 		return Review{}, err
 	}
@@ -262,29 +262,29 @@ func (r Review) Submit(in SubmitInput, now time.Time) (Review, error) {
 }
 func (r Review) Decide(in DecisionInput, now time.Time) (Review, error) {
 	if r.Status != StatusPending {
-		return Review{}, errors.New("only pending reviews can be decided")
+		return Review{}, &InputError{Field: "status", Reason: "only pending reviews can be decided"}
 	}
 	if in.Decision != StatusApproved && in.Decision != StatusRejected {
-		return Review{}, errors.New("decision must be APPROVED or REJECTED")
+		return Review{}, &InputError{Field: "decision", Reason: "decision must be APPROVED or REJECTED"}
 	}
 	if strings.TrimSpace(in.ReviewerID) == "" || in.ReviewerID == r.CreatedBy || in.ReviewerID == r.SubmittedBy {
-		return Review{}, errors.New("decision requires an independent reviewer")
+		return Review{}, ErrIndependentReviewer
 	}
 	if in.ExpectedVersion != r.Version {
 		return Review{}, ErrConflict
 	}
 	if len(strings.TrimSpace(in.Reason)) < 5 {
-		return Review{}, errors.New("a meaningful decision reason is required")
+		return Review{}, &InputError{Field: "reason", Reason: "a meaningful decision reason is required"}
 	}
 	if in.Decision == StatusApproved {
 		if !r.PrivacyNoticeReviewed || !r.OptOutProcessReviewed || !r.SampleRecordsReviewed {
-			return Review{}, errors.New("all mandatory review checks must be completed before approval")
+			return Review{}, &InputError{Field: "reviewChecks", Reason: "all mandatory review checks must be completed before approval"}
 		}
 		if in.ExpiresAt == nil || !in.ExpiresAt.After(now) {
-			return Review{}, errors.New("approved review requires a future expiry date")
+			return Review{}, &InputError{Field: "expiresAt", Reason: "approved review requires a future expiry date"}
 		}
 		if in.ApprovedWithRestrictions && strings.TrimSpace(r.Restrictions) == "" {
-			return Review{}, errors.New("approved-with-restrictions requires explicit restrictions")
+			return Review{}, &InputError{Field: "approvedWithRestrictions", Reason: "approved-with-restrictions requires explicit restrictions"}
 		}
 	}
 	decided := now.UTC()
@@ -322,7 +322,10 @@ func (r Review) Revoke(in RevokeInput, now time.Time) (Review, error) {
 	r.Version++
 	return r, nil
 }
-func normalizeExternalEvidence(values []ExternalEvidenceReference) ([]ExternalEvidenceReference, error) {
+
+// NormalizeExternalEvidence validates and canonicalises externally reviewed evidence references.
+// A checksum records the reviewer's evidence reference; it is not a malware scan.
+func NormalizeExternalEvidence(values []ExternalEvidenceReference) ([]ExternalEvidenceReference, error) {
 	seen := map[string]struct{}{}
 	out := make([]ExternalEvidenceReference, 0, len(values))
 	for _, value := range values {
@@ -398,9 +401,10 @@ func upperValues(values []string) []string {
 }
 
 var (
-	ErrNotFound  = errors.New("consent review not found")
-	ErrConflict  = errors.New("consent review version conflict")
-	ErrDuplicate = errors.New("consent review already exists")
+	ErrNotFound            = errors.New("consent review not found")
+	ErrConflict            = errors.New("consent review version conflict")
+	ErrDuplicate           = errors.New("consent review already exists")
+	ErrIndependentReviewer = errors.New("decision requires an independent reviewer")
 )
 
 type Repository interface {
@@ -679,6 +683,10 @@ func (s *Service) ValidateCampaignReview(ctx context.Context, reviewID, campaign
 	if err != nil {
 		return err
 	}
+	return review.ValidateForCampaign(campaignID, organisationID, channel, asOf)
+}
+
+func (review Review) ValidateForCampaign(campaignID, organisationID, channel string, asOf time.Time) error {
 	if review.OrganisationID != strings.TrimSpace(organisationID) {
 		return errors.New("consent review does not belong to campaign organisation")
 	}

@@ -292,7 +292,7 @@ func (s *Service) SaveDraft(ctx context.Context, identifier string, input DraftS
 		return Campaign{}, draftInvalid("CONSENT_REVIEW")
 	}
 	now := s.clock().UTC()
-	if review.ID != current.ConsentReviewID || review.OrganisationID != current.OrganisationID || review.Channel != "WHATSAPP" || review.WordingVersion == "" || purpose.WordingVersion != review.WordingVersion ||
+	if review.ID != current.ConsentReviewID || review.OrganisationID != current.OrganisationID || review.Channel != "WHATSAPP" || review.WordingVersion == "" || purpose.WordingVersion != review.WordingVersion || (strings.TrimSpace(review.PurposeCode) != "" && purpose.Code != review.PurposeCode) ||
 		(review.Scope == consent.ReviewScopeCampaign && review.CampaignID != current.ID) || (review.CampaignID != "" && review.CampaignID != current.ID) || review.RevokedAt != nil || review.SupersededByID != "" || (review.ExpiresAt != nil && !review.ExpiresAt.After(now)) {
 		return Campaign{}, draftInvalid("CONSENT_REVIEW")
 	}

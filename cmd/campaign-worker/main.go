@@ -13,7 +13,6 @@ import (
 
 	"campaign-platform/internal/audit"
 	"campaign-platform/internal/campaign"
-	"campaign-platform/internal/commercial"
 	"campaign-platform/internal/consent"
 	"campaign-platform/internal/delivery"
 	"campaign-platform/internal/dispatch"
@@ -152,15 +151,16 @@ func main() {
 
 	campaignOrganisations := organisation.NewService(&postgresrepo.OrganisationRepository{DB: db})
 	campaignPolicies := &organisation.PolicyAdministration{Store: &postgresrepo.OrganisationPolicyRepository{DB: db}, Organisations: campaignOrganisations}
-	campaignReviews := consent.NewService(&postgresrepo.ConsentRepository{DB: db}).WithOrganisationReader(campaignOrganisations)
-	campaignCommercial := &commercial.Service{Store: &postgresrepo.CommercialRepository{DB: db}}
+	authority := &postgresrepo.CampaignAuthority{DB: db}
 	campaignProviders := &provider.Service{Store: &provider.PostgreSQLStore{DB: db}}
 	campaignGatewayPools := &sender.GatewayPoolService{Store: senderStore}
 	campaignService := campaign.NewService(&postgresrepo.CampaignRepository{DB: db}).
 		WithOrganisationReader(campaignOrganisations).
 		WithOrganisationPolicies(campaignPolicies).
-		WithCommercialApprovals(campaignCommercial).
-		WithConsentReviews(campaignReviews).
+		WithCommercialApprovals(authority).
+		WithConsentReviews(authority).
+		WithConsentPurposeReader(&consent.PurposeService{Repository: &postgresrepo.ConsentPurposeRepository{DB: db}}).
+		WithConsentReviewReader(authority).
 		WithProviderCapabilities(campaignProviders).
 		WithGatewayPools(campaignGatewayPools)
 	executionStore := &execution.PostgreSQLStore{DB: db}

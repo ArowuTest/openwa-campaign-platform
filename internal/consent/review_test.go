@@ -232,3 +232,28 @@ func TestServiceCreatesAuditableRevisionFromDraftWithoutMutatingInPlace(t *testi
 		t.Fatal("superseded draft unexpectedly remained submit-able")
 	}
 }
+
+func TestPartnerListingDoesNotGrantCrossOrganisationCampaignAccess(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	expiry := now.Add(time.Hour)
+	for _, scope := range []ReviewScope{ReviewScopeOrganisation, ReviewScopeSource} {
+		repo := NewMemoryRepository()
+		review := Review{ID: "review", OrganisationID: "owner", Scope: scope, Channel: "WHATSAPP", Status: StatusApproved, ExpiresAt: &expiry, PermittedPartnerOrganisations: []string{"partner"}}
+		if scope == ReviewScopeSource {
+			review.SourceSystem = "reviewed-export"
+		}
+		if err := repo.Create(ctx, review); err != nil {
+			t.Fatal(err)
+		}
+		service := NewService(repo)
+		if err := service.ValidateCampaignReview(ctx, review.ID, "campaign", "owner", "WHATSAPP", now); err != nil {
+			t.Fatal(err)
+		}
+		for _, other := range []string{"partner", "unlisted"} {
+			if err := service.ValidateCampaignReview(ctx, review.ID, "campaign", other, "WHATSAPP", now); err == nil {
+				t.Fatalf("%s allowed reuse by %s", scope, other)
+			}
+		}
+	}
+}

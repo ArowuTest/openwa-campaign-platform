@@ -1,4 +1,5 @@
 export const browserAPIBase = '/api';
+export const sessionRevalidationEvent = 'campaign:session-revalidation-required';
 
 export type APIErrorEnvelope = {
   error?: string;
@@ -111,7 +112,14 @@ export async function apiRequest<T>(
   const response = await requestWithFetch(`${browserAPIBase}${path}`, { ...init, headers });
   const payload = await parseResponse(response);
   if (!response.ok) {
-    throw new APIError(response.status, (payload && typeof payload === 'object' ? payload : {}) as APIErrorEnvelope);
+    const error = new APIError(response.status, (payload && typeof payload === 'object' ? payload : {}) as APIErrorEnvelope);
+    // A protected request can outlive the local auth context. Recheck the real
+    // session, never replay the mutation or interpret an MFA failure as expiry.
+    if (typeof window !== 'undefined' && error.status === 401 && error.code === 'AUTHENTICATION_REQUIRED' &&
+      !['/v1/auth/me', '/v1/auth/login', '/v1/auth/setup', '/v1/auth/mfa/verify'].includes(path.split('?')[0])) {
+      window.dispatchEvent(new Event(sessionRevalidationEvent));
+    }
+    throw error;
   }
   return payload as T;
 }

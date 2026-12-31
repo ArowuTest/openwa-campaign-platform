@@ -150,8 +150,22 @@ SELECT pg_temp.grant_existing_tables('campaign_campaign_worker', 'SELECT', ARRAY
   'campaigns','consent_grants','consent_reviews','contact_attribute_values',
   'contacts','countries','maintenance_windows','message_versions',
   'organisation_policy_versions','organisations','platform_configurations',
-  'provider_capability_definitions','sender_session_leases','suppressions'
+  'provider_capability_definitions','sender_pacing_policies','sender_session_leases','suppressions'
 ]);
+-- Campaign reads the frozen audience count and hash, never its raw definition.
+SELECT pg_temp.grant_existing_tables('campaign_campaign_worker',
+  'SELECT (id,snapshot_hash,eligible_count)',
+  ARRAY['audience_snapshots']);
+SELECT pg_temp.grant_existing_tables('campaign_campaign_worker',
+  'SELECT (id,organisation_id,consent_review_id,code,name,description,channel,wording_version,permitted_message_category,expires_after_days,active,created_at,updated_at)',
+  ARRAY['consent_purposes']);
+-- Final eligibility checks source provenance without exposing uploaded objects.
+SELECT pg_temp.grant_existing_tables('campaign_campaign_worker',
+  'SELECT (id,organisation_id,purpose_id,consent_review_id,wording_version,channel,status,source_system)',
+  ARRAY['audience_imports']);
+SELECT pg_temp.grant_existing_tables('campaign_campaign_worker',
+  'SELECT (id,campaign_id,organisation_id,status,approved_recipients,payment_reference,payment_received_at)',
+  ARRAY['campaign_commercial_approvals']);
 -- Campaign execution claims campaign rows with FOR UPDATE so lifecycle, shard,
 -- dispatch and controlled-test workers cannot race one another. The worker
 -- never updates campaign business columns directly; UPDATE is required by

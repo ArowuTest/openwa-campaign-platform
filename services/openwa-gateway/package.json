@@ -36,17 +36,18 @@
     "puppeteer": "25.18.1",
     "multer": "2.5.0",
     "qs": "6.17.1",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "fast-uri": "3.1.9",
     "sharp": "0.35.5",
     "proxy-addr": "2.0.8",
     "ip-address": "10.7.6",
     "music-metadata": "11.16.1",
     "archiver-utils": {
-      "glob": "14.0.6"
+      "glob": "15.0.20"
     },
     "@nestjs/cli": {
-      "glob": "14.0.6"
-    }
+      "glob": "15.0.20"
+    },
+    "unzipper": "0.12.5"
   }
 }

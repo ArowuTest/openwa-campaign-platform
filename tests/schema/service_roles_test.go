@@ -65,7 +65,7 @@ func TestServiceRoleBootstrapDeclaresWorkerDependenciesExplicitly(t *testing.T) 
 	text := string(content)
 	for _, required := range []string{
 		"pg_temp.grant_existing_tables",
-		"campaign_metric_reconciliations", "campaign_release_exclusions",
+		"campaign_metric_reconciliations", "campaign_release_exclusions", "sender_pacing_policies",
 		"operational_alert_policies", "operational_alerts", "operations_incidents",
 		"retention_jobs", "privacy_legal_holds", "audience_imports", "inbound_replies",
 		"export_requests", "audit_chain_head", "audit_events",

@@ -75,11 +75,10 @@ func (s *ReconciliationService) Close(ctx context.Context, importID, actor, reas
 	if !evidence.ReadyForClosure {
 		return ReconciliationRecord{}, false, ErrReconciliationNotReady
 	}
-	payload, err := json.Marshal(evidence)
+	hash, err := reconciliationHash(evidence)
 	if err != nil {
 		return ReconciliationRecord{}, false, err
 	}
-	digest := sha256.Sum256(append([]byte("audience-import-reconciliation-v1\x00"), payload...))
 	identifier, err := id.New()
 	if err != nil {
 		return ReconciliationRecord{}, false, err
@@ -88,8 +87,26 @@ func (s *ReconciliationService) Close(ctx context.Context, importID, actor, reas
 	if s.Clock != nil {
 		now = s.Clock().UTC()
 	}
-	record := ReconciliationRecord{ID: identifier, ImportID: evidence.ImportID, Evidence: evidence, EvidenceHash: hex.EncodeToString(digest[:]), Reason: reason, PerformedBy: actor, CreatedAt: now}
-	return s.Repository.Ensure(ctx, record)
+	record := ReconciliationRecord{ID: identifier, ImportID: evidence.ImportID, Evidence: evidence, EvidenceHash: hash, Reason: reason, PerformedBy: actor, CreatedAt: now}
+	stored, created, err := s.Repository.Ensure(ctx, record)
+	if !errors.Is(err, ErrReconciliationConflict) {
+		return stored, created, err
+	}
+	// Concurrent or delayed retries must match the original signed-off totals.
+	// Rebuild the v1 digest at the original calculation time, preserving its audit trail.
+	original, err := s.Repository.GetByImport(ctx, evidence.ImportID)
+	if err != nil {
+		return ReconciliationRecord{}, false, err
+	}
+	evidence.CalculatedAt = original.Evidence.CalculatedAt
+	replayHash, err := reconciliationHash(evidence)
+	if err != nil {
+		return ReconciliationRecord{}, false, err
+	}
+	if original.EvidenceHash != replayHash {
+		return ReconciliationRecord{}, false, ErrReconciliationConflict
+	}
+	return original, false, nil
 }
 
 func (s *ReconciliationService) Get(ctx context.Context, importID string) (ReconciliationRecord, error) {
@@ -128,4 +145,13 @@ func (r *MemoryReconciliationRepository) GetByImport(_ context.Context, importID
 		return ReconciliationRecord{}, ErrImportNotFound
 	}
 	return value, nil
+}
+
+func reconciliationHash(evidence Reconciliation) (string, error) {
+	payload, err := json.Marshal(evidence)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(append([]byte("audience-import-reconciliation-v1\x00"), payload...))
+	return hex.EncodeToString(digest[:]), nil
 }

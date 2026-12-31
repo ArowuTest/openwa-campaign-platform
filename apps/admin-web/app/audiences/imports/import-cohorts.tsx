@@ -9,6 +9,7 @@ type Source = { id: string; organisationId: string; sourceName: string };
 type Segment = { id: string; organisationId: string; name: string; status: string; definition: FilterGroup };
 
 export function ImportCohorts({ source }: { source: Source }) {
+  const [wholeId, setWholeId] = useState('');
   const [count, setCount] = useState('1');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -20,11 +21,11 @@ export function ImportCohorts({ source }: { source: Source }) {
     return () => { active.current = false; };
   }, []);
 
-  async function prepare() {
-    const total = Number(count);
+  async function prepare(total = Number(count)) {
     if (!Number.isInteger(total) || total < 1 || total > 32 || working.current) return;
     working.current = true;
     setBusy(true);
+    setWholeId('');
     setMessage('');
     setSaved([]);
     const confirmed: string[] = [];
@@ -46,11 +47,12 @@ export function ImportCohorts({ source }: { source: Source }) {
         const result = found ?? await apiRequest<Segment>('/v1/segments', { method: 'POST', body: JSON.stringify({
           organisationId: source.organisationId, name, description: 'Group ' + part + ' of ' + total + ' from reviewed upload ' + source.id, definition
         }) });
-        if (!matches(result)) throw new Error('The saved group did not match the requested upload. Review the segment in Audience builder.');
+        if (!result.id || !matches(result)) throw new Error('The saved group did not match the requested upload. Review the segment in Audience builder.');
+        if (total === 1 && active.current) setWholeId(result.id);
         confirmed.push(result.name);
         if (active.current) setSaved([...confirmed]);
       }
-      if (active.current) setMessage('All ' + total + ' groups are saved. No messages have been sent.');
+      if (active.current) setMessage(total === 1 ? 'Upload ready for an eligibility check. No messages have been sent.' : 'All ' + total + ' groups are saved. No messages have been sent.');
     } catch (cause) {
       if (active.current) setMessage((cause instanceof Error ? cause.message : 'Could not prepare groups.') +
         ' Confirmed ' + confirmed.length + ' of ' + total + '. Retry with the same group count to reuse saved groups.');
@@ -61,14 +63,21 @@ export function ImportCohorts({ source }: { source: Source }) {
   }
 
   return <section className="card form-stack" aria-labelledby="upload-cohort-heading">
-    <h2 id="upload-cohort-heading">Prepare sending cohorts</h2>
-    <p>Keep this upload as one cohort, or divide it into stable, non-overlapping groups. Sizes may differ. Consent, suppression and frequency checks still apply when you build the audience.</p>
+    <h2 id="upload-cohort-heading">Use this upload</h2>
+    <p>Check who can receive the message after consent, opt-outs and frequency limits are applied.</p>
+    <button className="primary" type="button" disabled={busy} onClick={() => void prepare(1)}>
+      {busy ? 'Preparing...' : 'Use entire upload'}
+    </button>
+    <details>
+    <summary>Split into separate groups (optional)</summary>
     <label>Number of groups<input type="number" min="1" max="32" step="1" value={count} disabled={busy}
-      onChange={e => { setCount(e.target.value); setSaved([]); setMessage(''); }} /></label>
+      onChange={e => { setWholeId(''); setCount(e.target.value); setSaved([]); setMessage(''); }} /></label>
     <button className="primary" type="button" disabled={busy || !Number.isInteger(Number(count)) || Number(count) < 1 || Number(count) > 32}
       onClick={() => void prepare()}>{busy ? 'Preparing groups…' : 'Prepare groups'}</button>
+    </details>
     {message && <p role="status">{message}</p>}
-    {saved.length > 0 && <><ul>{saved.map(name => <li key={name}>{name}</li>)}</ul>
+    {wholeId && <Link className="text-link" href={'/audiences/builder?' + new URLSearchParams({ upload: source.id, segment: wholeId })}>Check eligible recipients</Link>}
+    {!wholeId && saved.length > 0 && <><ul>{saved.map(name => <li key={name}>{name}</li>)}</ul>
       <p><Link href="/campaigns">Create a draft campaign</Link> for each group, choose its sender pool, then move the draft to audience building. In <Link href="/audiences/builder">Audience builder</Link>, open the matching group, estimate it and attach its snapshot to that campaign.</p>
       <p>After approval, release each campaign from its workspace and monitor its send, delivery and failure counts there.</p></>}
   </section>;

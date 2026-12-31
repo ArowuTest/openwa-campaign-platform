@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 
 import { StatusBadge } from '../../components/status-badge';
 import { useAuth } from '../../components/auth-provider';
@@ -9,6 +9,8 @@ import { hasPermission } from '../../lib/session';
 import { ConsentEvidencePanel } from './consent-evidence-panel';
 
 type ReviewScope = 'ORGANISATION' | 'SOURCE' | 'CAMPAIGN';
+type OrganisationChoice = { id: string; legalName: string; tradingName?: string; status: string };
+
 
 type ExternalEvidenceReference = {
   reference: string;
@@ -33,8 +35,8 @@ type ConsentReview = {
   wordingVersion: string;
   exactConsentWording?: string;
   privacyNoticeVersion?: string;
-  evidenceAssetIds?: string[];
-  externalEvidenceReferences?: ExternalEvidenceReference[];
+  evidenceAssetIds?: string[] | null;
+  externalEvidenceReferences?: ExternalEvidenceReference[] | null;
   privacyNoticeReviewed: boolean;
   optOutProcessReviewed: boolean;
   sampleRecordsReviewed: boolean;
@@ -125,6 +127,24 @@ function errorMessage(error: unknown, fallback: string): string {
   if (error instanceof APIError) {
     const reference = error.requestId && /^[a-zA-Z0-9_-]{1,128}$/.test(error.requestId)
       ? ' Reference: ' + error.requestId + '.' : '';
+    if (error.status === 422 && error.code === 'CONSENT_INDEPENDENT_REVIEWER_REQUIRED') {
+      return 'A different authorised reviewer must approve or reject this review. The creator and submitting maker cannot decide it.' + reference;
+    }
+    if (error.status === 422 && error.code === 'CONSENT_DECISION_INVALID') {
+      const candidate = error.details?.fields;
+      const fields = candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+        ? candidate as Record<string, unknown> : {};
+      const reasons: Record<string, string> = {
+        status: 'Only a pending review can be decided. Reload the review.',
+        decision: 'Select approve or reject.',
+        reason: 'Enter a meaningful decision reason.',
+        reviewChecks: 'Complete all mandatory review checks before approval.',
+        expiresAt: 'Enter a future approval expiry date.',
+        approvedWithRestrictions: 'Record the restrictions before approving with restrictions.'
+      };
+      const field = Object.keys(reasons).find((key) => Object.hasOwn(fields, key));
+      if (field) return reasons[field] + reference;
+    }
     if (error.status === 409 && error.code === 'ORGANISATION_NOT_ACTIVE') {
       return 'The organisation must be active before a consent review can be created.' + reference;
     }
@@ -153,7 +173,7 @@ function dateInputValue(value?: string): string {
   return value ? value.slice(0, 10) : '';
 }
 
-function evidenceReferenceText(values?: ExternalEvidenceReference[]): string {
+function evidenceReferenceText(values?: ExternalEvidenceReference[] | null): string {
   return (values ?? []).map((value) => value.reference + ' | ' + value.sha256Checksum).join('\n');
 }
 
@@ -206,6 +226,10 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
   const { session } = useAuth();
   const canWrite = hasPermission(session?.permissions, 'consent.write');
   const canReview = hasPermission(session?.permissions, 'consent.review');
+  const canChooseOrganisation = canWrite && hasPermission(session?.permissions, 'organisation.read');
+  const [organisations, setOrganisations] = useState<OrganisationChoice[]>([]);
+  const [organisationLoad, setOrganisationLoad] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [organisationAttempt, setOrganisationAttempt] = useState(0);
   const [items, setItems] = useState<ConsentReview[]>([]);
   const [selected, setSelected] = useState<ConsentReview | null>(null);
   const [revisionSource, setRevisionSource] = useState<ConsentReview | null>(null);
@@ -217,12 +241,35 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
     ? <small className="field-error" role="alert">{formErrors[name]}</small> : null;
   const [state, setState] = useState<'loading' | 'idle' | 'saving' | 'error'>('loading');
   const [submitReason, setSubmitReason] = useState('');
+  const [feedback, setFeedback] = useState<{ id: string; error: boolean; text: string }>();
+  const feedbackNode = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (feedback) feedbackNode.current?.focus();
+  }, [feedback]);
   const [decision, setDecision] = useState<'APPROVED' | 'REJECTED'>('APPROVED');
   const [approvedWithRestrictions, setApprovedWithRestrictions] = useState(false);
   const [expiresAt, setExpiresAt] = useState('');
   const [nextReviewAt, setNextReviewAt] = useState('');
   const [decisionReason, setDecisionReason] = useState('');
   const [revokeReason, setRevokeReason] = useState('');
+
+  useEffect(() => {
+    if (!canChooseOrganisation) return;
+    let cancelled = false;
+    void collectBoundedPages<OrganisationChoice>(
+      (cursor) => apiRequest<ListEnvelope<OrganisationChoice>>('/v1/organisations?limit=100' +
+        (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')), 20
+    ).then((values) => {
+      if (cancelled) return;
+      setOrganisations(values.filter(item => item.status === 'ACTIVE'));
+      setOrganisationLoad('ready');
+    }).catch(() => {
+      if (cancelled) return;
+      setOrganisations([]);
+      setOrganisationLoad('error');
+    });
+    return () => { cancelled = true; };
+  }, [canChooseOrganisation, organisationAttempt]);
 
   async function load() {
     setState('loading');
@@ -277,6 +324,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
   }, [initialReviewId]);
 
   async function selectReview(item: ConsentReview) {
+    setFeedback(undefined);
     setMessage('');
     setFormErrors({});
     setFormFailed(false);
@@ -304,6 +352,13 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
     const form = event.currentTarget;
     const data = new FormData(form);
     const payload = buildCreatePayload(data, scope);
+    if (canChooseOrganisation && !revisionSource &&
+        (organisationLoad !== 'ready' || !organisations.some(item => item.id === payload.organisationId))) {
+      setMessage('Select an active organisation before creating a review.');
+      setFormErrors({ organisationId: 'Select an active organisation.' });
+      setFormFailed(true);
+      return;
+    }
     const evidenceError = externalEvidenceValidationMessage(data.get('externalEvidenceReferences'));
     if (evidenceError) {
       setMessage(evidenceError);
@@ -407,21 +462,24 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
   }
 
   async function decideReview() {
-    if (!selected || !canReview || selected.status !== 'PENDING_REVIEW') return;
+    if (!selected || !canReview || selected.status !== 'PENDING_REVIEW' || state === 'saving') return;
+    const fail = (text: string) => setFeedback({ id: selected.id, error: true, text });
     const reason = decisionReason.trim();
     if (reason.length < 5) {
-      setMessage('Enter a meaningful decision reason (at least 5 characters).');
+      fail('Enter a meaningful decision reason (at least 5 characters).');
       return;
     }
-    const expiry = decision === 'APPROVED' ? dateTimeAsISO(expiresAt) : undefined;
-    if (decision === 'APPROVED' && !expiry) {
-      setMessage('An approval requires a future expiry date.');
+    const approving = decision === 'APPROVED';
+    if (approving && !(Date.parse(expiresAt) > Date.now())) {
+      fail('Approval not recorded. Choose an expiry date and time later than the current local time.');
       return;
     }
+    const expiry = approving ? dateTimeAsISO(expiresAt) : undefined;
     if (decision === 'APPROVED' && approvedWithRestrictions && !selected.restrictions?.trim()) {
-      setMessage('Approved with restrictions requires restrictions recorded on the review.');
+      fail('Approved with restrictions requires restrictions recorded on the review.');
       return;
     }
+    setFeedback(undefined);
     setState('saving');
     setMessage('');
     try {
@@ -431,7 +489,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
           decision,
           approvedWithRestrictions: decision === 'APPROVED' && approvedWithRestrictions,
           expiresAt: expiry,
-          nextReviewAt: dateTimeAsISO(nextReviewAt),
+          nextReviewAt: approving ? dateTimeAsISO(nextReviewAt) : undefined,
           reason,
           expectedVersion: selected.version
         })
@@ -440,10 +498,10 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
       setDecisionReason('');
       setExpiresAt('');
       setNextReviewAt('');
-      setMessage('Decision recorded with the server-side maker/checker and version checks.');
+      setFeedback({ id: value.id, error: false, text: (approving ? 'Approval' : 'Rejection') + ' recorded for ' + value.name + ' (version ' + value.version + ').' });
       await load();
     } catch (error) {
-      setMessage(errorMessage(error, 'Consent review decision could not be recorded'));
+      fail(errorMessage(error, 'Decision could not be confirmed. Reload the review to check its status before retrying.'));
     } finally {
       setState('idle');
     }
@@ -451,6 +509,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
 
   async function revokeReview() {
     if (!selected || !canReview || selected.status !== 'APPROVED') return;
+    setFeedback(undefined);
     const reason = revokeReason.trim();
     if (reason.length < 8) {
       setMessage('Enter a revocation reason (at least 8 characters).');
@@ -497,7 +556,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
               <tbody>
                 {items.map((item) => (
                   <tr key={item.id} className={selected?.id === item.id ? 'selected-row' : undefined}>
-                    <td><button type="button" className="table-link" onClick={() => void selectReview(item)}><strong>{item.name}</strong></button><small>{item.organisationId}</small></td>
+                    <td><button type="button" className="table-link" disabled={state === 'saving'} onClick={() => void selectReview(item)}><strong>{item.name}</strong></button><small>{item.organisationId}</small></td>
                     <td>{item.scope || 'ORGANISATION'}<small>{item.sourceSystem || item.campaignId || ''}</small></td>
                     <td>{item.purposeDescription}<small>{item.permittedMessageCategory || ''}</small></td>
                     <td><StatusBadge status={item.status} /></td>
@@ -511,8 +570,8 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
         ) : null}
       </section>
 
-      <section className="grid grid-2">
-        <form
+      <section className={canWrite ? 'grid grid-2' : 'grid'}>
+        {canWrite && <form
           key={revisionSource ? 'revision:' + revisionSource.id + ':' + revisionSource.version : 'new-review'}
           className="card form-stack"
           onSubmit={create}
@@ -521,7 +580,28 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
           <p className="muted">{revisionSource
             ? 'Create a corrected draft while preserving the selected draft as superseded audit evidence.'
             : 'Capture the purpose, collection provenance, exact wording and evidence reviewed during client vetting.'}</p>
-          <label>Organisation ID<input name="organisationId" aria-invalid={Boolean(formErrors.organisationId)} required readOnly={Boolean(revisionSource)} defaultValue={revisionSource?.organisationId ?? ''} />{fieldFeedback("organisationId")}</label>
+          {canChooseOrganisation && !revisionSource ? (
+            <>
+              <label>Organisation<select name="organisationId" required defaultValue="" aria-invalid={Boolean(formErrors.organisationId)}
+                disabled={organisationLoad !== 'ready' || organisations.length === 0}>
+                <option value="">Select an active organisation</option>
+                {organisations.map(item => <option key={item.id} value={item.id}>
+                  {item.tradingName ? item.tradingName + ' (' + item.legalName + ')' : item.legalName}
+                </option>)}
+              </select>{fieldFeedback("organisationId")}</label>
+              {organisationLoad === 'loading' ? <p role="status">Loading active organisations…</p> : null}
+              {organisationLoad === 'ready' && organisations.length === 0 ? <p role="status">No active organisations. Activate an organisation before recording a consent review.</p> : null}
+              {organisationLoad === 'error' ? <div role="alert">
+                <p>Unable to load active organisations. Retry before creating a review.</p>
+                <button type="button" className="secondary" onClick={() => {
+                  setOrganisationLoad('loading');
+                  setOrganisationAttempt(current => current + 1);
+                }}>Retry organisations</button>
+              </div> : null}
+            </>
+          ) : (
+            <label>Organisation ID<input name="organisationId" aria-invalid={Boolean(formErrors.organisationId)} required readOnly={Boolean(revisionSource)} defaultValue={revisionSource?.organisationId ?? ''} />{fieldFeedback("organisationId")}</label>
+          )}
           <label>Review name<input name="name" aria-invalid={Boolean(formErrors.name)} required maxLength={250} placeholder="e.g. Festival registration consent – August 2026" defaultValue={revisionSource?.name ?? ''} />{fieldFeedback("name")}</label>
           <label>Review scope<select name="scope" aria-invalid={Boolean(formErrors.scope)} value={scope} onChange={(event) => setScope(event.target.value as ReviewScope)}>{scopes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select>{fieldFeedback("scope")}</label>
           {scope === 'SOURCE' ? <label>Source system<input name="sourceSystem" aria-invalid={Boolean(formErrors.sourceSystem)} required placeholder="CRM export, website form, partner database" defaultValue={revisionSource?.sourceSystem ?? ''} />{fieldFeedback("sourceSystem")}</label> : null}
@@ -557,10 +637,10 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
           <label>Restrictions<textarea name="restrictions" aria-invalid={Boolean(formErrors.restrictions)} rows={3} placeholder="Required for an approved-with-restrictions decision." defaultValue={revisionSource?.restrictions ?? ''} />{fieldFeedback("restrictions")}</label>
           {revisionSource ? <label>Revision reason<textarea name="revisionReason" aria-invalid={Boolean(formErrors.revisionReason)} rows={2} minLength={8} required placeholder="Explain what evidence or wording is being corrected." />{fieldFeedback("revisionReason")}</label> : null}
           <div className="button-row">
-            <button className="primary" disabled={state === 'saving' || !canWrite}>{state === 'saving' ? 'Saving…' : revisionSource ? 'Create corrected draft' : 'Create draft review'}</button>
+            <button className="primary" disabled={state === 'saving' || !canWrite || (canChooseOrganisation && !revisionSource && (organisationLoad !== 'ready' || organisations.length === 0))}>{state === 'saving' ? 'Saving…' : revisionSource ? 'Create corrected draft' : 'Create draft review'}</button>
             {revisionSource ? <button type="button" className="secondary" disabled={state === 'saving'} onClick={() => { setRevisionSource(null); setScope('ORGANISATION'); setMessage('Draft revision cancelled.'); }}>Cancel revision</button> : null}
           </div>
-        </form>
+        </form>}
 
         <article className="card form-stack">
           <div className="section-heading">
@@ -609,7 +689,7 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
               ) : null}
 
               {selected.status === 'PENDING_REVIEW' ? (
-                <fieldset>
+                <fieldset disabled={state === 'saving'} onChange={() => setFeedback(undefined)}>
                   <legend>Independent checker decision</legend>
                   <p className="muted">The server rejects a decision by the creator or submitting maker, and requires the current review version.</p>
                   <label>Decision<select value={decision} onChange={(event) => setDecision(event.target.value as 'APPROVED' | 'REJECTED')} disabled={!canReview}><option value="APPROVED">Approve</option><option value="REJECTED">Reject</option></select></label>
@@ -617,9 +697,16 @@ function ConsentReviewGeneration({ initialReviewId }: { initialReviewId: string 
                   {decision === 'APPROVED' ? <label className="check"><input type="checkbox" checked={approvedWithRestrictions} onChange={(event) => setApprovedWithRestrictions(event.target.checked)} disabled={!canReview} /> Approve with recorded restrictions</label> : null}
                   {decision === 'APPROVED' ? <label>Next review at (optional)<input type="datetime-local" value={nextReviewAt} onChange={(event) => setNextReviewAt(event.target.value)} disabled={!canReview} /></label> : null}
                   <label>Decision reason<textarea rows={3} value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} disabled={!canReview} /></label>
-                  <button type="button" className="primary" disabled={!canReview || state === 'saving' || decisionReason.trim().length < 5 || (decision === 'APPROVED' && !expiresAt)} onClick={() => void decideReview()}>{decision === 'APPROVED' ? 'Record approval' : 'Record rejection'}</button>
+                  <button type="button" className="primary" disabled={!canReview || state === 'saving'} onClick={() => void decideReview()}>{state === 'saving' ? 'Recording decision...' : decision === 'APPROVED' ? 'Record approval' : 'Record rejection'}</button>
                 </fieldset>
               ) : null}
+
+              {feedback?.id === selected.id && (
+                <div ref={feedbackNode} tabIndex={-1} role={feedback.error ? 'alert' : 'status'}
+                  className={feedback.error ? 'alert alert-danger' : 'alert alert-information'}>
+                  {feedback.text}
+                </div>
+              )}
 
               {selected.status === 'APPROVED' ? (
                 <fieldset>

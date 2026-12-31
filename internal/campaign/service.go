@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"campaign-platform/internal/consent"
 	"campaign-platform/internal/organisation"
 	"campaign-platform/internal/provider"
 	"campaign-platform/internal/sender"
@@ -180,7 +181,30 @@ func (s *Service) validateConsentReview(ctx context.Context, entity Campaign) er
 	if s.consentReviews == nil {
 		return nil
 	}
-	return s.consentReviews.ValidateCampaignReview(ctx, entity.ConsentReviewID, entity.ID, entity.OrganisationID, entity.Transport.Channel, s.clock().UTC())
+	if err := s.consentReviews.ValidateCampaignReview(ctx, entity.ConsentReviewID, entity.ID, entity.OrganisationID, entity.Transport.Channel, s.clock().UTC()); err != nil {
+		return err
+	}
+	if s.draftPurposes == nil || s.draftReviews == nil {
+		return errors.New("campaign consent evidence readers are required")
+	}
+	purpose, err := s.draftPurposes.Get(ctx, entity.PurposeID)
+	if err != nil {
+		return err
+	}
+	review, err := s.draftReviews.Get(ctx, entity.ConsentReviewID)
+	if err != nil {
+		return err
+	}
+	if purpose.ID != entity.PurposeID || !purpose.Active || purpose.OrganisationID != entity.OrganisationID ||
+		purpose.Channel != entity.Transport.Channel || purpose.ConsentReviewID != entity.ConsentReviewID ||
+		review.ID != entity.ConsentReviewID || review.OrganisationID != entity.OrganisationID ||
+		review.Channel != entity.Transport.Channel || review.Status != consent.StatusApproved || review.ExpiresAt == nil || !review.ExpiresAt.After(s.clock().UTC()) ||
+		review.RevokedAt != nil || review.SupersededByID != "" ||
+		purpose.WordingVersion == "" || purpose.WordingVersion != review.WordingVersion ||
+		(strings.TrimSpace(review.PurposeCode) != "" && purpose.Code != review.PurposeCode) {
+		return errors.New("campaign purpose does not match current consent review")
+	}
+	return nil
 }
 
 func (s *Service) requireActiveOrganisation(ctx context.Context, organisationID string) error {

@@ -82,16 +82,26 @@ func TestPostgreSQLIdentityMFAVisibleSessionsAndImmediateAdminRevocation(t *test
 	login, err := service.LoginWithContext(ctx, account.Email, temporaryCredential, identity.AttemptContext{
 		Email: account.Email, SourceIP: "192.0.2.44", UserAgent: "iam-acceptance-agent", CorrelationID: "iam-login-" + account.ID,
 	})
-	if err != nil || !login.MFARequired || login.ChallengeToken == "" || login.SessionToken != "" {
+	if err != nil || !login.MFARequired || login.Setup == nil || login.Setup.Token == "" || login.SessionToken != "" {
 		t.Fatalf("first factor did not require MFA: result=%+v err=%v", login, err)
 	}
-	code := testTOTPCode(t, provisioned.TOTPSecret, time.Now().UTC())
-	verified, err := service.VerifyMFAWithContext(ctx, login.ChallengeToken, code, identity.AttemptContext{
+	secret := login.Setup.Secret
+	code := testTOTPCode(t, secret, time.Now().UTC())
+	temporaryCredential = "permanent-operator-test-password"
+	verified, err := service.CompleteSetup(ctx, account.Email, login.Setup.Token, temporaryCredential, code, identity.AttemptContext{
 		SourceIP: "192.0.2.44", UserAgent: "iam-acceptance-agent", CorrelationID: "iam-mfa-" + account.ID,
 	})
 	if err != nil || verified.SessionToken == "" {
 		t.Fatalf("MFA verification failed: result=%+v err=%v", verified, err)
 	}
+	if _, err := service.CompleteSetup(ctx, account.Email, login.Setup.Token, temporaryCredential, code, identity.AttemptContext{}); err == nil {
+		t.Fatal("replayed setup succeeded")
+	}
+	var completed int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM internal_user_change_history WHERE user_id=$1::uuid AND actor_id=user_id AND reason LIKE 'Operator completed%'`, account.ID).Scan(&completed); err != nil || completed != 1 {
+		t.Fatal("operator setup audit missing")
+	}
+	account.Version++
 	user, session, err := service.Authenticate(ctx, verified.SessionToken)
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +193,27 @@ func TestPostgreSQLIdentityMFAVisibleSessionsAndImmediateAdminRevocation(t *test
 	if err != nil || !secondLogin.MFARequired {
 		t.Fatalf("login after unlock: result=%+v err=%v", secondLogin, err)
 	}
-	secondVerified, err := service.VerifyMFA(ctx, secondLogin.ChallengeToken, testTOTPCode(t, provisioned.TOTPSecret, time.Now().UTC()))
+	secondVerified, err := service.VerifyMFA(ctx, secondLogin.ChallengeToken, testTOTPCode(t, secret, time.Now().UTC()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := "temporary-reset-integration-test"
+	reset, err := admin.ResetCredentials(ctx, account.ID, identity.ResetCredentialInput{TemporaryPassword: replacement, ExpectedVersion: unlocked.Version, ActorID: actorID, Reason: "Verify operator re-enrolment"})
+	if err != nil || reset.SessionsRevoked != 1 {
+		t.Fatalf("reset or revocation failed: %v", err)
+	}
+	if _, _, err = service.Authenticate(ctx, secondVerified.SessionToken); err == nil {
+		t.Fatal("reset retained active session")
+	}
+	restarted, err := service.Login(ctx, account.Email, replacement)
+	if err != nil || restarted.Setup == nil || restarted.SessionToken != "" || restarted.Setup.Secret == secret {
+		t.Fatalf("reset did not start fresh MFA enrolment: %v", err)
+	}
+	secondVerified, err = service.CompleteSetup(ctx, account.Email, restarted.Setup.Token, "replacement-permanent-password", testTOTPCode(t, restarted.Setup.Secret, time.Now().UTC()), identity.AttemptContext{CorrelationID: "reset-" + account.ID})
+	if err != nil || secondVerified.SessionToken == "" {
+		t.Fatalf("reset verification failed: %v", err)
+	}
+	unlocked, err = admin.Get(ctx, account.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

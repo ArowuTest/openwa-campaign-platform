@@ -104,3 +104,45 @@ func TestSenderPacingPoliciesReturnCursorContinuation(t *testing.T) {
 	server.listSenderPacingPolicies(rr, req)
 	requireInventoryContinuation(t, rr)
 }
+
+func TestCampaignPoolOptionsLimitDisclosure(t *testing.T) {
+	ctx := context.Background()
+	store := sender.NewMemoryGovernanceStore()
+	gov := &sender.GovernanceService{Store: store}
+	admin := &sender.GatewayPoolAdministration{Store: store}
+	server := &Server{deps: Dependencies{SenderGovernance: gov, GatewayPools: admin}}
+	if _, err := gov.CreatePool(ctx, sender.Pool{Name: "Pool A", Status: "ACTIVE", MaxMessagesPerMinute: 10, DailyCapacity: 1000}, "actor", "pagination seed"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Draft gateway", "Active gateway"} {
+		g, err := admin.Create(ctx, sender.GatewayPool{Name: name, Provider: sender.GatewayProviderOpenWA, Engine: sender.GatewayEngineBaileys, AdapterVersion: "test", Capabilities: []sender.Capability{sender.CapabilitySendText}, MinimumHealthyNodes: 1}, "actor", "create gateway")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "Draft gateway" {
+			continue
+		}
+		g, err = admin.Submit(ctx, g.ID, g.Version, "actor", "submit gateway")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = admin.Decide(ctx, g.ID, g.Version, true, "checker", "approve gateway", time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		handler http.HandlerFunc
+		name    string
+		fields  int
+	}{{server.listCampaignGatewayPools, "Active gateway", 5}, {server.listCampaignSenderPools, "Pool A", 4}} {
+		rr := httptest.NewRecorder()
+		tc.handler(rr, httptest.NewRequest("GET", "/", nil))
+		var result struct {
+			Items []map[string]string
+			Count int
+		}
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &result) != nil || len(result.Items) != 1 || result.Count != 1 || result.Items[0]["name"] != tc.name || len(result.Items[0]) != tc.fields {
+			t.Fatal(rr.Body.String())
+		}
+	}
+}

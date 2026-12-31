@@ -503,6 +503,7 @@ func buildImportIntake(cfg config.Config, service *importer.ImportService, store
 }
 
 const controlSchemaReadinessQuery = `SELECT
+ (SELECT count(*)=3 FROM information_schema.columns WHERE table_schema='public' AND table_name='internal_user_credentials' AND column_name IN ('setup_digest','setup_deadline','setup_expires_at')) AND
   to_regclass('public.internal_mfa_challenges') IS NOT NULL
   AND to_regclass('public.attribute_definitions') IS NOT NULL
   AND to_regclass('public.audience_import_staging') IS NOT NULL
@@ -553,6 +554,9 @@ const controlSchemaReadinessQuery = `SELECT
   AND to_regclass('public.gateway_session_authorities') IS NOT NULL
   AND to_regclass('public.trusted_assets') IS NOT NULL
   AND to_regclass('public.consent_review_events') IS NOT NULL
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.consent_purposes_review_identity_uq') AND indrelid=to_regclass('public.consent_purposes') AND indisunique AND indisvalid AND indisready)
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.consent_purposes_unbound_identity_uq') AND indrelid=to_regclass('public.consent_purposes') AND indisunique AND indisvalid AND indisready)
+  AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.consent_purposes') AND conname='consent_purposes_organisation_id_code_wording_version_key')
   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='campaigns' AND column_name='provider_capability_definition_id')
   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='campaigns' AND column_name='provider_capability_definition_version')
   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='campaigns' AND column_name='gateway_pool_version')

@@ -375,12 +375,16 @@ func (s *Service) ValidateCampaignApproval(ctx context.Context, campaignID, orga
 	if err != nil {
 		return "", err
 	}
+	return r.ValidateForCampaign(organisationID, maxRecipients, s.now())
+}
+
+func (r Record) ValidateForCampaign(organisationID string, maxRecipients int64, now time.Time) (string, error) {
 	if r.Status != StatusApproved ||
 		r.OrganisationID != organisationID ||
 		r.ApprovedRecipients < maxRecipients ||
 		strings.TrimSpace(r.PaymentReference) == "" ||
 		r.PaymentReceivedAt == nil ||
-		r.PaymentReceivedAt.After(s.now()) {
+		r.PaymentReceivedAt.After(now) {
 		return "", ErrNotApproved
 	}
 	return r.ID, nil

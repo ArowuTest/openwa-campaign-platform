@@ -235,3 +235,96 @@ test('explains that external evidence checksums are optional at draft creation a
   expect(screen.getByPlaceholderText('consent-policy.pdf | 64-character SHA-256 checksum').getAttribute('aria-invalid')).toBe('true');
   expect(calls.some((call) => call.path === '/v1/consent-reviews' && call.init.method === 'POST')).toBe(false);
 });
+
+
+test('submitted external-only review renders actual null asset array without crashing', async () => {
+  const external = [{ reference: 'synthetic-evidence.txt', sha256Checksum: 'ab'.repeat(32) }];
+  let current = review({ evidenceAssetIds: [], externalEvidenceReferences: external });
+  const respond = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = String(input).replace('/api', '');
+    if (path.startsWith('/v1/consent-reviews?')) return respond({ items: [current], count: 1, hasMore: false });
+    if (path === '/v1/consent-reviews/review-1') return respond(current);
+    if (path === '/v1/consent-reviews/review-1/submit' && init.method === 'POST') {
+      current = review({ ...current, status: 'PENDING_REVIEW', submittedBy: 'maker', version: 2, evidenceAssetIds: null });
+      return respond(current);
+    }
+    throw new Error('Unexpected path ' + path);
+  });
+  render(<ConsentReviewManager />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Festival consent' }));
+  fireEvent.change(await screen.findByLabelText('Submission reason'), { target: { value: 'Synthetic evidence checked' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Submit for checker review' }));
+  expect(await screen.findByText('Review submitted. An independent checker must make the decision.')).toBeTruthy();
+  expect(screen.getByText('Independent checker decision')).toBeTruthy();
+  expect(screen.getByText('synthetic-evidence.txt')).toBeTruthy();
+  expect(screen.getByText('No trusted asset references recorded for this review.')).toBeTruthy();
+});
+
+
+test('independent reviewer denial shows an actionable message without exposing arbitrary diagnostics', async () => {
+  const current = review({ status: 'PENDING_REVIEW', createdBy: 'maker', submittedBy: 'maker', version: 2 });
+  const respond = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = String(input).replace('/api', '');
+    if (path.startsWith('/v1/consent-reviews?')) return respond({ items: [current], count: 1, hasMore: false });
+    if (path === '/v1/consent-reviews/review-1') return respond(current);
+    if (path === '/v1/consent-reviews/review-1/decision' && init.method === 'POST') return respond({
+      error: 'CONSENT_INDEPENDENT_REVIEWER_REQUIRED', message: 'Decision rejected', details: { detail: 'private diagnostic' }, requestId: 'qa-checker-required'
+    }, 422);
+    throw new Error('Unexpected path ' + path);
+  });
+  render(<ConsentReviewManager initialReviewId="review-1" />);
+  await screen.findByText('Independent checker decision');
+  fireEvent.change(screen.getByLabelText('Approval expiry (operator local time)'), { target: { value: '2099-01-01T12:00' } });
+  fireEvent.change(screen.getByLabelText('Decision reason'), { target: { value: 'Synthetic negative test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Record approval' }));
+  expect(await screen.findByText(/A different authorised reviewer must approve or reject this review/)).toBeTruthy();
+  expect(screen.getByText(/qa-checker-required/)).toBeTruthy();
+  expect(screen.queryByText(/private diagnostic/)).toBeNull();
+});
+
+test('checker sees local expiry errors, server rejection and confirmation beside the decision', async () => {
+  auth.session = { id: 'checker', sessionId: 'session-b', permissions: ['consent.read', 'consent.review'] };
+  let current = review({ status: 'PENDING_REVIEW', submittedBy: 'maker', version: 2 });
+  let posts = 0;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = String(input);
+    if (path.includes('/consent-reviews?')) return Response.json({ items: [current], count: 1, hasMore: false });
+    if (path.endsWith('/decision') && init.method === 'POST') {
+      posts++;
+      if (posts === 1) return Response.json({
+        error: 'CONSENT_DECISION_INVALID', details: { fields: { expiresAt: 'expired' } }, requestId: 'expiry-test'
+      }, { status: 422 });
+      current = review({ status: 'APPROVED', version: 3 });
+    }
+    return Response.json(current);
+  });
+  render(<ConsentReviewManager initialReviewId="review-1" />);
+  await screen.findByText('Independent checker decision');
+  expect(screen.queryByText('Create draft review')).toBeNull();
+  const field = screen.getByLabelText('Approval expiry (operator local time)');
+  const action = screen.getByRole('button', { name: 'Record approval' });
+  const reason = screen.getByLabelText('Decision reason') as HTMLTextAreaElement;
+  fireEvent.change(reason, { target: { value: 'Checked synthetic evidence' } });
+  fireEvent.change(field, { target: { value: '2000-01-01T12:00' } });
+  fireEvent.click(action);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Approval not recorded');
+  expect(alert.closest('article')).toBe(action.closest('article'));
+  expect(document.activeElement).toBe(alert);
+  expect(posts).toBe(0);
+  fireEvent.change(field, { target: { value: '2099-01-01T12:00' } });
+  fireEvent.click(action);
+  const denied = await screen.findByText(/Enter a future approval expiry date.*expiry-test/);
+  expect(denied.getAttribute('role')).toBe('alert');
+  expect(document.activeElement).toBe(denied);
+  expect(reason.value).toBe('Checked synthetic evidence');
+  fireEvent.change(field, { target: { value: '2099-02-01T12:00' } });
+  fireEvent.click(action);
+  const success = await screen.findByText('Approval recorded for Festival consent (version 3).');
+  expect(success.getAttribute('role')).toBe('status');
+  expect(document.activeElement).toBe(success);
+  expect(screen.queryByText('Record approval')).toBeNull();
+  expect(posts).toBe(2);
+});

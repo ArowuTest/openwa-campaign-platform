@@ -29,6 +29,28 @@ func (r *PostgreSQLUploadSessionRepository) Create(ctx context.Context, session 
 		}
 		defer tx.Rollback()
 
+		// Return the exact historical request without admitting a new upload
+		// after its authority has been withdrawn.
+		existing, err := loadUploadSessionByRequest(ctx, tx, session.OrganisationID, session.ClientRequestID, true)
+		if err == nil {
+			if existing.RequestFingerprint() != session.RequestFingerprint() {
+				return result{}, ErrUploadSessionReplayConflict
+			}
+			if err = tx.Commit(); err != nil {
+				return result{}, err
+			}
+			return result{Session: existing}, nil
+		}
+		if !errors.Is(err, ErrUploadSessionNotFound) {
+			return result{}, err
+		}
+		valid, err := validImportConsentBasis(ctx, tx, session.OrganisationID, session.ConsentReviewID, session.PurposeID, session.Channel, session.WordingVersion, session.SourceSystem, session.CreatedAt)
+		if err != nil {
+			return result{}, err
+		}
+		if !valid {
+			return result{}, ErrImportApprovalEvidence
+		}
 		mapping, err := json.Marshal(session.Mapping)
 		if err != nil {
 			return result{}, err

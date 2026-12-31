@@ -52,6 +52,13 @@ func (r *PostgreSQLImportRepository) Create(ctx context.Context, batch ImportBat
 		if !errors.Is(err, sql.ErrNoRows) {
 			return result{}, err
 		}
+		valid, err := validImportConsentBasis(ctx, tx, batch.OrganisationID, batch.ConsentReviewID, batch.PurposeID, batch.Channel, batch.WordingVersion, batch.SourceSystem, batch.CreatedAt)
+		if err != nil {
+			return result{}, err
+		}
+		if !valid {
+			return result{}, ErrImportApprovalEvidence
+		}
 		_, err = tx.ExecContext(ctx, `
 INSERT INTO audience_imports(
  id,organisation_id,consent_review_id,purpose_id,channel,wording_version,source_name,source_system,default_country_iso2,
@@ -157,14 +164,7 @@ func (r *PostgreSQLImportRepository) Approve(ctx context.Context, identifier, ac
 			}
 			return current, nil
 		}
-		var consentValid bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM consent_reviews cr JOIN consent_purposes cp
-   ON cp.consent_review_id=cr.id AND cp.organisation_id=cr.organisation_id
- WHERE cr.id=$1::uuid AND cr.organisation_id=$2::uuid AND cr.status='APPROVED'
-   AND cr.expires_at>=$3 AND cp.id=$4::uuid AND cp.active
-   AND upper(cp.channel)=$5 AND cp.wording_version=$6
-)`, current.ConsentReviewID, current.OrganisationID, now.UTC(), current.PurposeID, current.Channel, current.WordingVersion).Scan(&consentValid)
+		consentValid, err := validImportConsentBasis(ctx, tx, current.OrganisationID, current.ConsentReviewID, current.PurposeID, current.Channel, current.WordingVersion, current.SourceSystem, now)
 		if err != nil {
 			return ImportBatch{}, err
 		}

@@ -230,11 +230,11 @@ function OrganisationManagerGeneration({ initialOrganisationId }: { initialOrgan
       <section className="card">
         <div className="section-heading">
           <div><h2>Organisation register</h2><p className="muted">Internal records for offline-vetted clients. Only operators can access this register.</p></div>
-          <span className="pill">{items.length} organisations</span>
+          <span className="pill">{items.length} {items.length === 1 ? 'organisation' : 'organisations'}</span>
         </div>
         {state === 'loading' ? <p className="muted">Loading organisations…</p> : null}
         {state !== 'loading' && items.length === 0 ? (
-          <div className="empty-state"><strong>No organisations recorded</strong><p>Create the first internal organisation record using the form.</p></div>
+          <div className="empty-state"><strong>No organisations recorded</strong>{canWrite && <p>Create the first internal organisation record using the form.</p>}</div>
         ) : null}
         {items.length > 0 ? (
           <div className="table-wrap">
@@ -258,8 +258,8 @@ function OrganisationManagerGeneration({ initialOrganisationId }: { initialOrgan
         ) : null}
       </section>
 
-      <section className="grid grid-2">
-        <form className="card form-stack" onSubmit={submitCreate}>
+      <section className={canWrite ? 'grid grid-2' : 'grid'}>
+        {canWrite && <form className="card form-stack" onSubmit={submitCreate}>
           <h2>Create organisation</h2>
           <p className="muted">New records start UNDER_REVIEW. Activate only after offline client vetting and approval evidence are complete.</p>
           <label>Legal name<input required value={createForm.legalName} onChange={(e) => setCreateForm({ ...createForm, legalName: e.target.value })} /></label>
@@ -269,11 +269,11 @@ function OrganisationManagerGeneration({ initialOrganisationId }: { initialOrgan
           <label>Primary contact email<input type="email" value={createForm.primaryContactEmail} onChange={(e) => setCreateForm({ ...createForm, primaryContactEmail: e.target.value })} /></label>
           <label>Internal notes<textarea rows={4} value={createForm.internalNotes} onChange={(e) => setCreateForm({ ...createForm, internalNotes: e.target.value })} /></label>
           <button className="primary" disabled={state === 'saving' || !canWrite}>{state === 'saving' ? 'Saving…' : 'Create organisation'}</button>
-        </form>
+        </form>}
 
         <article className="card form-stack">
-          <div className="section-heading"><div><h2>Organisation detail</h2><p className="muted">{selected ? selectedLabel + ' · version ' + selected.version : 'Select an organisation to edit its vetted record.'}</p></div>{selected ? <StatusBadge status={selected.status} /> : null}</div>
-          {!selected ? <div className="empty-state"><strong>No organisation selected</strong><p>Choose a register row to review or update it.</p></div> : (
+          <div className="section-heading"><div><h2>Organisation detail</h2><p className="muted">{selected ? selectedLabel + ' · version ' + selected.version : 'Select an organisation to view its record.'}</p></div>{selected ? <StatusBadge status={selected.status} /> : null}</div>
+          {!selected ? <div className="empty-state"><strong>No organisation selected</strong><p>Choose an organisation in the register to see its details.</p></div> : (
             <>
               <form className="form-stack" onSubmit={saveOrganisation}>
                 <label>Legal name<input required disabled={!canWrite} value={form.legalName} onChange={(e) => setForm({ ...form, legalName: e.target.value })} /></label>
@@ -282,15 +282,15 @@ function OrganisationManagerGeneration({ initialOrganisationId }: { initialOrgan
                 <label>Primary contact name<input disabled={!canWrite} value={form.primaryContactName} onChange={(e) => setForm({ ...form, primaryContactName: e.target.value })} /></label>
                 <label>Primary contact email<input disabled={!canWrite} type="email" value={form.primaryContactEmail} onChange={(e) => setForm({ ...form, primaryContactEmail: e.target.value })} /></label>
                 <label>Internal notes<textarea disabled={!canWrite} rows={3} value={form.internalNotes} onChange={(e) => setForm({ ...form, internalNotes: e.target.value })} /></label>
-                <label>Change reason<input required={canWrite} disabled={!canWrite} value={reason} onChange={(e) => setReason(e.target.value)} /></label>
-                <button className="secondary" disabled={!canWrite || state === 'saving'}>Save organisation</button>
+                {canWrite && <><label>Change reason<input required disabled={!canWrite} value={reason} onChange={(e) => setReason(e.target.value)} /></label>
+                <button className="secondary" disabled={!canWrite || state === 'saving'}>Save organisation</button></>}
               </form>
-              <fieldset>
+              {canApprove && <fieldset>
                 <legend>Governance status</legend>
                 <label>Target status<select disabled={!canApprove} value={statusValue} onChange={(e) => setStatusValue(e.target.value)}>{statusOptions.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
                 <label>Status reason<textarea aria-label="Status reason" rows={2} disabled={!canApprove} value={statusReason} onChange={(e) => setStatusReason(e.target.value)} /></label>
                 <button type="button" className="primary" disabled={!canApprove || !statusReason.trim() || state === 'saving'} onClick={() => void changeStatus()}>Set {statusValue}</button>
-              </fieldset>
+              </fieldset>}
             </>
           )}
         </article>

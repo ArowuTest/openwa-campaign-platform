@@ -575,6 +575,16 @@ WITH basis AS (
          cp.requested_start_at, cp.completion_deadline_at, coalesce(cp.campaign_timezone,'UTC') AS campaign_timezone,
          cp.quiet_hours_start, cp.quiet_hours_end,
          ct.status AS contact_status, o.status AS organisation_status,
+         rv.id AS review_id, rv.wording_version, rv.review_scope, rv.source_system,
+         rv.permitted_country_iso2, ct.country_id,
+         (rv.organisation_id=cp.organisation_id AND rv.expires_at IS NOT NULL
+          AND (rv.review_scope IN ('SOURCE','ORGANISATION')
+               OR (rv.review_scope='CAMPAIGN' AND rv.campaign_id=cp.id))
+          AND EXISTS (SELECT 1 FROM consent_purposes p
+                      WHERE p.id=cp.purpose_id AND p.active AND p.organisation_id=cp.organisation_id
+                        AND p.consent_review_id=rv.id AND p.wording_version=rv.wording_version
+                        AND (nullif(btrim(rv.permitted_purpose_code),'') IS NULL OR p.code=rv.permitted_purpose_code)
+                        AND upper(p.channel)='WHATSAPP')) AS valid_review,
          rv.status AS review_status, rv.channel AS review_channel, rv.expires_at AS review_expires_at
   FROM campaign_recipients cr
   JOIN contacts ct ON ct.id=cr.contact_id
@@ -583,7 +593,7 @@ WITH basis AS (
   JOIN consent_reviews rv ON rv.id=cp.consent_review_id
   WHERE cr.id=$1::uuid
 ), latest_grant AS (
-  SELECT cg.status, cg.expires_at
+  SELECT cg.status, cg.expires_at, cg.consent_review_id, cg.wording_version, cg.source_import_id
   FROM consent_grants cg, basis b
   WHERE cg.contact_id=b.contact_id
     AND cg.organisation_id=b.organisation_id
@@ -612,6 +622,11 @@ SELECT CASE
     END
   ) THEN 'CAMPAIGN_QUIET_HOURS'
   WHEN b.review_status <> 'APPROVED' OR b.review_expires_at <= $2 OR upper(b.review_channel) <> 'WHATSAPP' THEN 'CONSENT_REVIEW_INVALID'
+  WHEN b.valid_review IS NOT TRUE THEN 'CONSENT_REVIEW_INVALID'
+  WHEN cardinality(b.permitted_country_iso2)>0 AND NOT EXISTS (
+    SELECT 1 FROM countries country WHERE country.id=b.country_id
+      AND country.iso2=ANY(b.permitted_country_iso2)
+  ) THEN 'CONSENT_COUNTRY_RESTRICTED'
   WHEN EXISTS (
     SELECT 1 FROM suppressions sp
     WHERE sp.contact_id=b.contact_id AND sp.active AND sp.effective_at<=$2
@@ -655,6 +670,17 @@ SELECT CASE
         AND (SELECT expires_at FROM latest_grant) IS NOT NULL
         AND (SELECT expires_at FROM latest_grant) <= $2) THEN 'CONSENT_EXPIRED'
   WHEN (SELECT status FROM latest_grant) <> 'ACTIVE' THEN 'NO_ACTIVE_CONSENT'
+  WHEN NOT EXISTS (
+    SELECT 1 FROM latest_grant g
+    WHERE g.consent_review_id=b.review_id AND g.wording_version=b.wording_version
+  ) THEN 'CONSENT_BASIS_MISMATCH'
+  WHEN b.review_scope='SOURCE' AND NOT EXISTS (
+    SELECT 1 FROM latest_grant g JOIN audience_imports ai ON ai.id=g.source_import_id
+    WHERE ai.organisation_id=b.organisation_id AND ai.purpose_id=b.purpose_id
+      AND ai.consent_review_id=b.review_id AND ai.wording_version=b.wording_version
+      AND upper(ai.channel)='WHATSAPP' AND ai.status IN ('COMPLETED','COMPLETED_WITH_EXCEPTIONS')
+      AND btrim(b.source_system)<>'' AND btrim(ai.source_system)=btrim(b.source_system)
+  ) THEN 'CONSENT_SOURCE_MISMATCH'
   ELSE ''
 END AS exclusion_reason
 FROM basis b`

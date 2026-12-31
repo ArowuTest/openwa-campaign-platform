@@ -173,6 +173,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /readyz", s.ready)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	mux.HandleFunc("POST /api/v1/auth/setup", s.completeSetup)
 	mux.HandleFunc("POST /api/v1/internal/gateway/events", s.ingestGatewayEvent)
 	mux.HandleFunc("POST /api/v1/internal/gateway/inbound", s.ingestGatewayInboundMessage)
 	mux.HandleFunc("GET /api/v1/webhooks/meta/{credentialKey}", s.verifyMetaWebhook)
@@ -295,6 +296,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/commercial-records/{id}/submit", s.require("finance.write", s.submitCommercialRecord))
 	mux.Handle("POST /api/v1/commercial-records/{id}/decision", s.require("finance.approve", s.decideCommercialRecord))
 	mux.Handle("POST /api/v1/commercial-records/{id}/revoke", s.require("finance.approve", s.revokeCommercialRecord))
+	mux.Handle("GET /api/v1/campaign-options/sender-pools", s.require("campaign.write", s.listCampaignSenderPools))
+	mux.Handle("GET /api/v1/campaign-options/gateway-pools", s.require("campaign.write", s.listCampaignGatewayPools))
 	mux.Handle("GET /api/v1/campaigns", s.require("campaign.read", s.listCampaigns))
 	mux.Handle("GET /api/v1/campaigns/{id}", s.require("campaign.read", s.getCampaign))
 	mux.Handle("GET /api/v1/campaigns/{id}/readiness", s.require("campaign.read", s.getCampaignReadiness))
@@ -1493,11 +1496,19 @@ func (s *Server) decideConsentReview(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusConflict, "CONSENT_VERSION_CONFLICT", "The consent review changed; reload before deciding.", nil)
 		return
 	}
-	if err != nil {
-		httpx.WriteError(w, r, http.StatusUnprocessableEntity, "CONSENT_DECISION_INVALID", "The consent review decision was rejected.", map[string]any{"detail": err.Error()})
-		return
+	var inputError *consent.InputError
+	switch {
+	case errors.Is(err, consent.ErrIndependentReviewer):
+		httpx.WriteError(w, r, http.StatusUnprocessableEntity, "CONSENT_INDEPENDENT_REVIEWER_REQUIRED", "A different authorised reviewer must decide this review.", nil)
+	case errors.Is(err, organisation.ErrNotActive):
+		httpx.WriteError(w, r, http.StatusConflict, "ORGANISATION_NOT_ACTIVE", "The organisation must be active before approving consent.", nil)
+	case errors.As(err, &inputError):
+		httpx.WriteError(w, r, http.StatusUnprocessableEntity, "CONSENT_DECISION_INVALID", inputError.Reason, map[string]any{"fields": map[string]string{inputError.Field: inputError.Reason}})
+	case err != nil:
+		s.internalError(w, r, err)
+	default:
+		httpx.WriteJSON(w, http.StatusOK, entity)
 	}
-	httpx.WriteJSON(w, http.StatusOK, entity)
 }
 
 func (s *Server) listCampaigns(w http.ResponseWriter, r *http.Request) {

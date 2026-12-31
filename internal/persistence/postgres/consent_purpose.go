@@ -30,10 +30,12 @@ SELECT
   cp.wording_version,
   coalesce(cp.permitted_message_category,''),
   cp.expires_after_days,
-  cp.active,
+  coalesce(cp.active AND (cp.consent_review_id IS NULL OR
+    (cr.status='APPROVED' AND cr.expires_at>now() AND cr.organisation_id=cp.organisation_id)),false),
   cp.created_at,
   cp.updated_at
 FROM consent_purposes cp
+LEFT JOIN consent_reviews cr ON cr.id=cp.consent_review_id
 WHERE cp.id=$1::uuid`, strings.TrimSpace(identifier)).Scan(
 		&value.ID, &value.OrganisationID, &value.ConsentReviewID, &value.Code, &value.Name,
 		&value.Description, &value.Channel, &value.WordingVersion, &value.PermittedMessageCategory,
@@ -71,13 +73,16 @@ SELECT
   cp.wording_version,
   coalesce(cp.permitted_message_category,''),
   cp.expires_after_days,
-  cp.active,
+  coalesce(cp.active AND (cp.consent_review_id IS NULL OR
+    (cr.status='APPROVED' AND cr.expires_at>now() AND cr.organisation_id=cp.organisation_id)),false),
   cp.created_at,
   cp.updated_at
 FROM consent_purposes cp
+LEFT JOIN consent_reviews cr ON cr.id=cp.consent_review_id
 WHERE ($1::text='' OR cp.organisation_id=NULLIF($1::text,'')::uuid)
   AND ($2::text='' OR cp.consent_review_id=NULLIF($2::text,'')::uuid)
-  AND (NOT $3::boolean OR cp.active)
+  AND (NOT $3::boolean OR (cp.active AND (cp.consent_review_id IS NULL OR
+    (cr.status='APPROVED' AND cr.expires_at>now() AND cr.organisation_id=cp.organisation_id))))
   AND ($5::timestamptz IS NULL OR cp.created_at<$5 OR (cp.created_at=$5 AND cp.id<NULLIF($6::text,'')::uuid))
 ORDER BY cp.created_at DESC,cp.id DESC
 LIMIT $4`, strings.TrimSpace(organisationID), strings.TrimSpace(reviewID), activeOnly, limit, before, strings.TrimSpace(beforeID))

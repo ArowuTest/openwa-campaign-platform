@@ -156,7 +156,8 @@ func (w *ValidationWorker) process(ctx context.Context, work ValidationWork) err
 	}
 	options := w.Options
 	options.Mapping = mapping
-	if strings.TrimSpace(options.DefaultCountryISO2) == "" {
+	// The persisted import default is part of its immutable interpretation.
+	if strings.TrimSpace(work.DefaultCountryISO2) != "" {
 		options.DefaultCountryISO2 = work.DefaultCountryISO2
 	}
 	if strings.TrimSpace(work.UploadSessionID) != "" {

@@ -57,3 +57,16 @@ func TestControlSchemaReadinessRequiresCommercialEvidenceSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestControlSchemaReadinessChecksPurposeIdentityIndexes(t *testing.T) {
+	for _, required := range []string{
+		"indexrelid=to_regclass('public.consent_purposes_review_identity_uq')",
+		"indexrelid=to_regclass('public.consent_purposes_unbound_identity_uq')",
+		"indrelid=to_regclass('public.consent_purposes') AND indisunique AND indisvalid AND indisready",
+		"AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.consent_purposes') AND conname='consent_purposes_organisation_id_code_wording_version_key')",
+	} {
+		if !strings.Contains(controlSchemaReadinessQuery, required) {
+			t.Fatalf("schema readiness missing %s", required)
+		}
+	}
+}

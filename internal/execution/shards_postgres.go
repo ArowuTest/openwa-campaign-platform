@@ -159,7 +159,7 @@ func (r *PostgreSQLShardRepository) Refresh(ctx context.Context, shard DispatchS
  count(*) FILTER (WHERE status IN ('GATEWAY_ACCEPTED','SENT','DELIVERED','READ','FAILED_PERMANENT','UNKNOWN','SUPPRESSED_BEFORE_SEND','CANCELLED'))::bigint AS terminal,
  count(*) FILTER (WHERE status='FAILED_PERMANENT')::bigint AS failed,
  count(*) FILTER (WHERE status='UNKNOWN')::bigint AS unknown,
- max(id)::text AS last_id
+ max(id::text COLLATE "C") AS last_id
  FROM campaign_recipients WHERE dispatch_shard_id=$1::uuid
 ), updated AS (
  UPDATE campaign_dispatch_shards s SET recipient_count=c.total,terminal_count=c.terminal,failed_count=c.failed,unknown_count=c.unknown,

@@ -13,6 +13,7 @@ import (
 	"campaign-platform/internal/execution"
 	"campaign-platform/internal/jobs"
 	"campaign-platform/internal/message"
+	"campaign-platform/internal/operations"
 	"campaign-platform/internal/orchestration"
 	"campaign-platform/internal/outbox"
 	postgresrepo "campaign-platform/internal/persistence/postgres"
@@ -259,6 +260,14 @@ func simulateReviewedDispatch(t *testing.T, ctx context.Context, db *sql.DB, ser
 		run(recipients[0], delivery.StatusSuppressedBeforeSend, 0)
 		if len(gateway.calls) != n-1 {
 			t.Fatal("gateway cardinality")
+		}
+		report, err := (&operations.PostgreSQLRepository{DB: db}).CampaignReport(ctx, c.ID, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Delivery["gatewayAccepted"] != int64(n-1) || report.Audience["suppressed"] != 1 ||
+			report.Delivery["delivered"] != 0 || report.Delivery["read"] != 0 {
+			t.Fatalf("report disagrees with simulated dispatch: delivery=%v audience=%v", report.Delivery, report.Audience)
 		}
 		t.Logf("%s: %d accepted once, one suppressed after review revocation", c.Name, n-1)
 	}

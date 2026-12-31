@@ -35,6 +35,7 @@ test('late organisation inventories cannot replace the current organisation segm
   const view = render(<SegmentSnapshotManager {...props} />);
   await waitFor(() => expect(calls.filter((call) => call.path.includes('organisationId=org-a'))).toHaveLength(2));
   view.rerender(<SegmentSnapshotManager {...props} organisationId="org-b" />);
+  await waitFor(() => expect(calls.filter((call) => call.path.includes('organisationId=org-b'))).toHaveLength(2));
   await settle(newSegments, envelope([segment('segment-b', 'org-b')]));
   await settle(newCampaigns, envelope([campaign('campaign-b', 'org-b')]));
   const assertCurrent = () => {

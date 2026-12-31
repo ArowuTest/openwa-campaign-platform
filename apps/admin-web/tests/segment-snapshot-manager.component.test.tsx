@@ -23,19 +23,28 @@ function inventory(path: string) {
 test('late organisation inventories cannot replace the current organisation segments or campaigns', async () => {
   const oldSegments = deferred<unknown>();
   const oldCampaigns = deferred<unknown>();
+  const newSegments = deferred<unknown>();
+  const newCampaigns = deferred<unknown>();
   const calls = mockHTTP((path) => {
     if (path.startsWith('/v1/segments?organisationId=org-a')) return oldSegments.promise;
     if (path.startsWith('/v1/campaigns?organisationId=org-a')) return oldCampaigns.promise;
-    if (path.startsWith('/v1/segments?organisationId=org-b')) return envelope([segment('segment-b', 'org-b')]);
-    if (path.startsWith('/v1/campaigns?organisationId=org-b')) return envelope([campaign('campaign-b', 'org-b')]);
+    if (path.startsWith('/v1/segments?organisationId=org-b')) return newSegments.promise;
+    if (path.startsWith('/v1/campaigns?organisationId=org-b')) return newCampaigns.promise;
     return inventory(path);
   });
   const view = render(<SegmentSnapshotManager {...props} />);
   await waitFor(() => expect(calls.filter((call) => call.path.includes('organisationId=org-a'))).toHaveLength(2));
   view.rerender(<SegmentSnapshotManager {...props} organisationId="org-b" />);
-  await screen.findByRole('option', { name: 'campaign-b campaign · max 500' });
+  await settle(newSegments, envelope([segment('segment-b', 'org-b')]));
+  await settle(newCampaigns, envelope([campaign('campaign-b', 'org-b')]));
+  const assertCurrent = () => {
+    expect(screen.getByRole('option', { name: 'campaign-b campaign · max 500' })).toBeDefined();
+    expect((screen.getByLabelText('Selected segment') as HTMLSelectElement).value).toBe('segment-b');
+  };
+  assertCurrent();
   await settle(oldSegments, envelope([segment('segment-a')]));
   await settle(oldCampaigns, envelope([campaign('campaign-a')]));
+  assertCurrent();
   expect(screen.queryByRole('option', { name: 'campaign-a campaign · max 500' })).toBeNull();
   expect(screen.queryByText('segment-a segment')).toBeNull();
   expect((screen.getByLabelText('Audience-building campaign') as HTMLSelectElement).value).toBe('campaign-b');

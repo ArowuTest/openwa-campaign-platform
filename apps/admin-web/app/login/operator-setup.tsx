@@ -6,6 +6,13 @@ import { APIError, apiRequest } from '../../lib/api';
 
 export type Setup = { token: string; secret: string; expiresAt: string };
 
+export function authenticatorUri(email: string, secret: string) {
+  const issuer = 'Campaign Ops';
+  const label = encodeURIComponent(issuer) + ':' + encodeURIComponent(email);
+  const query = new URLSearchParams({ secret, issuer, digits: '6', period: '30' });
+  return 'otpauth://totp/' + label + '?' + query.toString().replace(/\+/g, '%20');
+}
+
 export function OperatorSetup({ email, setup, cancel, complete }: {
   email: string;
   setup: Setup;
@@ -50,8 +57,7 @@ export function OperatorSetup({ email, setup, cancel, complete }: {
     try { await complete(); } catch { cancel(); }
   }
 
-  const uri = 'otpauth://totp/Campaign%20Ops:' + encodeURIComponent(email) +
-    '?secret=' + encodeURIComponent(setup.secret) + '&issuer=Campaign%20Ops&digits=6&period=30';
+  const uri = scan ? authenticatorUri(email, setup.secret) : '';
   return (
     <section className="auth-card" aria-labelledby="setup-title">
       <div className="auth-heading">

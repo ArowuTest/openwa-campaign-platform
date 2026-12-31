@@ -1,6 +1,18 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import LoginPage from '../app/login/page';
+import { authenticatorUri } from '../app/login/operator-setup';
+
+test('authenticator URI preserves the account label and enrolment parameters', () => {
+  const key = 'SYNTHETICSECRET';
+  const uri = new URL(authenticatorUri('alice+ops@example.test', key));
+  expect(uri.protocol).toBe('otpauth:');
+  expect(uri.host).toBe('totp');
+  expect(uri.pathname).toBe('/Campaign%20Ops:alice%2Bops%40example.test');
+  expect([...uri.searchParams]).toEqual([
+    ['secret', key], ['issuer', 'Campaign Ops'], ['digits', '6'], ['period', '30']
+  ]);
+});
 
 const nav = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 const refresh = vi.hoisted(() => vi.fn(async () => ({ permissions: ['consent.read'] })));

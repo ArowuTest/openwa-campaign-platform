@@ -179,7 +179,7 @@ function readableDefinition(group: EditableFilterGroup, definitions: readonly Fi
   return parts.join(' ' + group.join + ' ');
 }
 
-export function FilterBuilder({ uploadId, segmentId }: { uploadId?: string; segmentId?: string }) {
+export function FilterBuilder({ uploadId, segmentId, cohort = '1/1' }: { uploadId?: string; segmentId?: string; cohort?: string }) {
   const [definitions, setDefinitions] = useState<FilterDefinition[]>([]);
   const [root, setRoot] = useState<EditableFilterGroup>(() => createFilterGroupNode(1));
   const [countries, setCountries] = useState<GeographyItem[]>([]);
@@ -286,7 +286,7 @@ export function FilterBuilder({ uploadId, segmentId }: { uploadId?: string; segm
           !organisationItems.some(item => item.id === batch.organisationId && item.status === 'ACTIVE') ||
           segment.id !== segmentId || segment.organisationId !== batch.organisationId || segment.status !== 'ACTIVE' ||
           !filterGroupsEqual(segment.definition, { join: 'AND', rules: [
-            { definitionCode: 'IMPORT_COHORT', operator: 'equals', values: [batch.id + '/1/1'] }
+            { definitionCode: 'IMPORT_COHORT', operator: 'equals', values: [batch.id + '/' + cohort] }
           ] })) throw new Error('The saved group no longer matches the completed upload. Reopen the upload.');
         seeded = hydrateEditableFilterGroup(segment.definition).group;
         setOrganisationId(batch.organisationId);
@@ -318,7 +318,7 @@ export function FilterBuilder({ uploadId, segmentId }: { uploadId?: string; segm
       });
     });
     return () => { cancelled = true; };
-  }, [catalogueAttempt, uploadId, segmentId]);
+  }, [catalogueAttempt, uploadId, segmentId, cohort]);
 
   useEffect(() => {
     if (!organisationId) return;
@@ -978,6 +978,7 @@ export function FilterBuilder({ uploadId, segmentId }: { uploadId?: string; segm
       </div>
 
       <SegmentSnapshotManager
+        requireCampaignSelection={Boolean(uploadId)}
         organisationId={organisationId}
         currentDefinition={definitionPayload}
         completedEstimateId={estimate.state === 'ready' ? estimate.job?.id : undefined}

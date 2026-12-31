@@ -68,6 +68,7 @@ test.each([
   const calls = await openWorkspace(id, permissions);
   fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
   await screen.findByText('Validation review');
+  await screen.findByText(/Validation complete. Awaiting independent approval/);
   const approve = screen.queryByRole('button', { name: 'Approve import and start merge' });
   expect(Boolean(approve)).toBe(allow);
   if (id !== 'maker') expect(screen.queryByText('Start resumable upload')).toBeNull();

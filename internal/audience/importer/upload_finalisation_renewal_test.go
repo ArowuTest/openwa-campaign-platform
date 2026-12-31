@@ -7,7 +7,7 @@ import (
 )
 
 func TestUploadSessionFinalisationLeaseRenewalInvalidatesOldExpiry(t *testing.T) {
-	now := time.Date(2026, 10, 6, 11, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 10, 6, 11, 0, 0, 123456789, time.UTC)
 	input := validUploadSessionInput()
 	input.ExpectedBytes = 9
 	session, err := NewUploadSession(input, DefaultUploadPartSize, 2<<30, now.Add(24*time.Hour), now)
@@ -26,9 +26,15 @@ func TestUploadSessionFinalisationLeaseRenewalInvalidatesOldExpiry(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !original.ExpiresAt.Equal(original.ExpiresAt.Truncate(time.Microsecond)) {
+		t.Error("claim lost precision in PostgreSQL")
+	}
 	renewed, current, err := claimed.RenewFinalisation(original, 2*time.Minute, now.Add(4*time.Minute))
 	if err != nil {
 		t.Fatalf("renew: %v", err)
+	}
+	if !current.ExpiresAt.Equal(current.ExpiresAt.Truncate(time.Microsecond)) {
+		t.Error("renewal lost precision in PostgreSQL")
 	}
 	if current.Owner != original.Owner || current.Version != original.Version || !current.ExpiresAt.After(original.ExpiresAt) {
 		t.Fatalf("unexpected renewed lease: original=%+v current=%+v", original, current)

@@ -104,7 +104,7 @@ func TestPostgreSQLResumableUploadComposedFinaliseAndValidate(t *testing.T) {
 		LeaseDuration:   5 * time.Minute,
 		ClaimBatch:      1,
 		SourceRetention: 30 * 24 * time.Hour,
-		Clock:           func() time.Time { return now.Add(3 * time.Minute) },
+		Clock:           func() time.Time { return now.Add(3*time.Minute + 123456789*time.Nanosecond) },
 	}
 	processed, err := finaliser.Process(ctx)
 	if err != nil || processed != 1 {

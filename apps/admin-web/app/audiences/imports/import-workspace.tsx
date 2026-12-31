@@ -694,7 +694,7 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
         setSessionEnvelope(completed);
         current = completed.session;
       }
-      setNotice('The source is durably uploaded. Security scanning and validation continue on the server; you may leave this page and return later.');
+      setNotice('');
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === 'AbortError') {
         setNotice('Upload paused. Completed parts are durable; select Resume upload to continue.');
@@ -857,6 +857,11 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
     (session ? true : governanceSelectionValid)
   );
   const uploadActive = busy === 'uploading';
+  const progressNotice = importBatch?.organisationId === organisationId && importBatch.status === 'PREVIEW_READY'
+    ? 'Validation complete. Awaiting independent approval before contacts are merged.'
+    : !importBatch && (session?.state === 'UPLOADED' || session?.state === 'FINALISING')
+      ? 'File transfer complete. Server checks are still pending. Do not upload the file again.'
+      : '';
 
   return (
     <div className="workspace-stack">
@@ -869,7 +874,7 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
       </section>
 
       {error ? <div ref={feedback} tabIndex={-1} className="alert alert-danger" role="alert">{error}</div> : null}
-      {notice && !error ? <div ref={feedback} tabIndex={-1} className="alert alert-success" role="status">{notice}</div> : null}
+      {(notice || progressNotice) && !error ? <div ref={feedback} tabIndex={-1} className="alert alert-success" role="status">{notice || progressNotice}</div> : null}
 
       <div className="split-layout">
         <form className="card form-stack" onSubmit={startOrResumeUpload}>
@@ -1019,7 +1024,7 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
               {progress ? (
                 <div className="upload-progress" aria-label={'Upload progress ' + progress.percent + ' percent'}>
                   <div className="progress-track"><span style={{ width: progress.percent + '%' }} /></div>
-                  <div className="progress-meta"><strong>{progress.percent}% durable</strong><span>{progress.bytesLabel}</span><span>{progress.partsLabel}</span></div>
+                  <div className="progress-meta"><strong>{progress.percent}% transferred</strong><span>{progress.bytesLabel}</span><span>{progress.partsLabel}</span></div>
                 </div>
               ) : null}
               {session.failureReason ? <div className="alert alert-danger">{session.failureReason}</div> : null}

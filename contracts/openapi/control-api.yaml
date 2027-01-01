@@ -2331,6 +2331,29 @@ paths:
         '400': { description: Invalid request }
         '401': { description: Authentication required }
         '403': { description: Permission denied }
+  /audience-imports/{id}/continue:
+    post:
+      operationId: continueAudienceImport
+      summary: Prepare valid rows from the operator's own verified upload without sending messages
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion]
+              properties:
+                expectedVersion: { type: integer, minimum: 1 }
+      responses:
+        '200': { description: Import accepted for merge }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Write permission or recent MFA required }
+        '404': { description: Import unavailable }
+        '409': { description: Preview changed }
+        '422': { description: Upload or consent checks failed }
   /audience-imports/{id}/approve:
     post:
       operationId: approveAudienceImport

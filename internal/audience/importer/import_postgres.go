@@ -142,6 +142,14 @@ func (r *PostgreSQLImportRepository) RecordScan(ctx context.Context, identifier 
 }
 
 func (r *PostgreSQLImportRepository) Approve(ctx context.Context, identifier, actorID string, expectedVersion int64, now time.Time) (ImportBatch, error) {
+	return r.authoriseMerge(ctx, identifier, actorID, expectedVersion, now, false)
+}
+
+func (r *PostgreSQLImportRepository) ContinueUpload(ctx context.Context, identifier, actorID string, expectedVersion int64, now time.Time) (ImportBatch, error) {
+	return r.authoriseMerge(ctx, identifier, actorID, expectedVersion, now, true)
+}
+
+func (r *PostgreSQLImportRepository) authoriseMerge(ctx context.Context, identifier, actorID string, expectedVersion int64, now time.Time, ownUpload bool) (ImportBatch, error) {
 	if r == nil || r.DB == nil {
 		return ImportBatch{}, errors.New("database is required")
 	}
@@ -158,6 +166,29 @@ func (r *PostgreSQLImportRepository) Approve(ctx context.Context, identifier, ac
 		if err != nil {
 			return ImportBatch{}, err
 		}
+		if ownUpload {
+			if actorID == "" || current.UploadedBy != actorID {
+				return ImportBatch{}, ErrMakerChecker
+			}
+			if err := verifyReviewedUpload(ctx, tx, identifier); err != nil {
+				if errors.Is(err, ErrConsentBasis) {
+					return ImportBatch{}, ErrImportApprovalEvidence
+				}
+				return ImportBatch{}, err
+			}
+			var evidence []byte
+			if err := tx.QueryRowContext(ctx, `SELECT external_evidence_references FROM consent_reviews WHERE id=$1::uuid`, current.ConsentReviewID).Scan(&evidence); err != nil {
+				return ImportBatch{}, err
+			}
+			if err := verifyImportEvidence(ctx, tx, identifier, evidence); err != nil {
+				if errors.Is(err, ErrConsentBasis) {
+					return ImportBatch{}, ErrImportApprovalEvidence
+				}
+				return ImportBatch{}, err
+			}
+		} else if actorID == current.UploadedBy {
+			return ImportBatch{}, ErrMakerChecker
+		}
 		if isExactApprovalReplay(current, actorID, expectedVersion) {
 			if err := tx.Commit(); err != nil {
 				return ImportBatch{}, err
@@ -168,7 +199,7 @@ func (r *PostgreSQLImportRepository) Approve(ctx context.Context, identifier, ac
 		if err != nil {
 			return ImportBatch{}, err
 		}
-		next, err := current.Approve(actorID, expectedVersion, consentValid, now)
+		next, err := current.authoriseMerge(actorID, expectedVersion, consentValid, now, ownUpload)
 		if err != nil {
 			return ImportBatch{}, err
 		}

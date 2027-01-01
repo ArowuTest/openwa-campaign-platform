@@ -87,8 +87,13 @@ func (r *PostgreSQLMergeRepository) mergeOnce(ctx context.Context, importID stri
 	if basis.ImportStatus != "APPROVED" && basis.ImportStatus != "IMPORTING" {
 		return MergeResult{}, ErrImportNotApproved
 	}
-	if basis.UploadedBy == "" || basis.ApprovedBy == "" || basis.UploadedBy == basis.ApprovedBy {
+	if basis.UploadedBy == "" || basis.ApprovedBy == "" {
 		return MergeResult{}, ErrMakerChecker
+	}
+	if basis.UploadedBy == basis.ApprovedBy {
+		if err := verifyReviewedUpload(ctx, tx, importID); err != nil {
+			return MergeResult{}, err
+		}
 	}
 	if basis.ReviewStatus != "APPROVED" || !basis.ReviewExpiresAt.Valid || !basis.ReviewExpiresAt.Time.After(now) ||
 		basis.OrganisationID == "" || basis.PurposeID == "" || strings.ToUpper(basis.Channel) != "WHATSAPP" || basis.WordingVersion == "" {
@@ -100,21 +105,8 @@ func (r *PostgreSQLMergeRepository) mergeOnce(ctx context.Context, importID stri
 	if basis.UpdatePolicy != UpdateInsertOnly && basis.UpdatePolicy != UpdateNewestSource && basis.UpdatePolicy != UpdateFillNull && basis.UpdatePolicy != UpdateTrustedSource && basis.UpdatePolicy != UpdateManualConflict {
 		return MergeResult{}, ErrUnsupportedUpdatePolicy
 	}
-	var evidenceCount, unsafeEvidence int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE malware_scan_status<>'CLEAN') FROM consent_review_evidence WHERE consent_review_id=(SELECT consent_review_id FROM audience_imports WHERE id=$1::uuid)`, importID).Scan(&evidenceCount, &unsafeEvidence); err != nil {
-		return MergeResult{}, fmt.Errorf("check consent evidence: %w", err)
-	}
-	// Approved offline reviews may carry either clean uploaded evidence or
-	// checksummed external evidence. Never interpret a checksum as a scan
-	// result, and never allow external references to override an unsafe file.
-	var external []consent.ExternalEvidenceReference
-	if err := json.Unmarshal(basis.ExternalEvidenceJSON, &external); err != nil {
-		return MergeResult{}, ErrConsentBasis
-	}
-	normalised, err := consent.NormalizeExternalEvidence(external)
-	if err != nil || len(normalised) != len(external) || unsafeEvidence != 0 ||
-		(evidenceCount == 0 && len(normalised) == 0) {
-		return MergeResult{}, ErrConsentBasis
+	if err := verifyImportEvidence(ctx, tx, importID, basis.ExternalEvidenceJSON); err != nil {
+		return MergeResult{}, err
 	}
 	var stagedCount, invalidGeography int
 	if err := tx.QueryRowContext(ctx, resolvedStagingCountSQL, importID).Scan(&stagedCount, &invalidGeography); err != nil {
@@ -449,3 +441,48 @@ basis AS MATERIALIZED (
  ON CONFLICT(msisdn_lookup_hmac) DO NOTHING
  RETURNING 1
 ) SELECT count(*),0 FROM inserted`
+
+// Recheck persisted upload provenance at both operator continuation and worker merge.
+func verifyReviewedUpload(ctx context.Context, tx *sql.Tx, id string) error {
+	var ok bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM audience_imports i
+ JOIN audience_import_upload_sessions s ON s.id=i.upload_session_id AND s.linked_import_id=i.id
+ JOIN consent_reviews r ON r.id=i.consent_review_id
+ WHERE i.id=$1::uuid AND i.valid_rows>0 AND s.state='IMPORT_CREATED'
+ AND s.organisation_id=i.organisation_id AND s.uploaded_by=i.uploaded_by
+ AND s.purpose_id=i.purpose_id AND s.consent_review_id=i.consent_review_id
+ AND s.final_sha256=i.file_sha256 AND s.expected_bytes=i.byte_size
+ AND r.review_scope IN ('SOURCE','ORGANISATION') AND r.reviewed_at IS NOT NULL
+ AND r.revoked_at IS NULL AND r.superseded_by_id IS NULL
+ AND NULLIF(btrim(r.permitted_purpose_code),'') IS NOT NULL
+ AND i.default_country_iso2=ANY(r.permitted_country_iso2)
+ )`, id).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrConsentBasis
+	}
+	return nil
+}
+
+func verifyImportEvidence(ctx context.Context, tx *sql.Tx, importID string, raw []byte) error {
+	var evidenceCount, unsafeEvidence int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE malware_scan_status<>'CLEAN') FROM consent_review_evidence WHERE consent_review_id=(SELECT consent_review_id FROM audience_imports WHERE id=$1::uuid)`, importID).Scan(&evidenceCount, &unsafeEvidence); err != nil {
+		return fmt.Errorf("check consent evidence: %w", err)
+	}
+	// Approved offline reviews may carry either clean uploaded evidence or
+	// checksummed external evidence. Never interpret a checksum as a scan
+	// result, and never allow external references to override an unsafe file.
+	var external []consent.ExternalEvidenceReference
+	if err := json.Unmarshal(raw, &external); err != nil {
+		return ErrConsentBasis
+	}
+	normalised, err := consent.NormalizeExternalEvidence(external)
+	if err != nil || len(normalised) != len(external) || unsafeEvidence != 0 ||
+		(evidenceCount == 0 && len(normalised) == 0) {
+		return ErrConsentBasis
+	}
+	return nil
+}

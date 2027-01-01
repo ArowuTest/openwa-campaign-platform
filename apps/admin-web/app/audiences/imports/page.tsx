@@ -6,7 +6,7 @@ export default function AudienceImportsPage() {
     <>
       <PageHeader
         title="Audience imports"
-        description="Upload, map, validate, approve and reconcile governed audience sources with durable progress and recoverable long-running processing."
+        description="Upload a list, review the results and prepare valid contacts for a campaign."
       />
       <AudienceImportWorkspace />
     </>

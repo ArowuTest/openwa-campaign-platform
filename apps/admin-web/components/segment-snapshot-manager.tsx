@@ -101,6 +101,7 @@ type Props = {
   editorName: string;
   editorDescription: string;
   refreshToken: number;
+  requireCampaignSelection?: boolean;
   onOpenSegment: (segment: SavedSegment) => void;
 };
 
@@ -117,6 +118,7 @@ function OrganisationSegmentSnapshotManager({
   editorName,
   editorDescription,
   refreshToken,
+  requireCampaignSelection = false,
   onOpenSegment
 }: Props) {
   const [segments, setSegments] = useState<SavedSegment[]>([]);
@@ -248,13 +250,13 @@ function OrganisationSegmentSnapshotManager({
       const eligible = items.filter((item) => item.organisationId === organisationId && item.status === 'AUDIENCE_BUILDING');
       setCampaigns(eligible);
       const current = selection.current.campaignId;
-      selectCampaign(current && eligible.some((item) => item.id === current) ? current : eligible[0]?.id ?? '');
+      selectCampaign(current && eligible.some((item) => item.id === current) ? current : requireCampaignSelection ? '' : eligible[0]?.id ?? '');
       return true;
     } catch (cause) {
       if (isCurrent()) setError(cause instanceof Error ? cause.message : 'Campaigns could not be loaded.');
       return false;
     }
-  }, [organisationId, selectCampaign]);
+  }, [organisationId, selectCampaign, requireCampaignSelection]);
 
   const loadVersions = useCallback(async (segmentId: string) => {
     const request = ++requests.current.versions;

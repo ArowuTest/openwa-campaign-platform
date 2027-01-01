@@ -239,6 +239,10 @@ func (b ImportBatch) Scan(status MalwareStatus, signatureValid bool, reason stri
 }
 
 func (b ImportBatch) Approve(actorID string, expectedVersion int64, consentEvidenceValid bool, now time.Time) (ImportBatch, error) {
+	return b.authoriseMerge(actorID, expectedVersion, consentEvidenceValid, now, false)
+}
+
+func (b ImportBatch) authoriseMerge(actorID string, expectedVersion int64, consentEvidenceValid bool, now time.Time, ownUpload bool) (ImportBatch, error) {
 	if b.Version != expectedVersion {
 		return ImportBatch{}, ErrImportConflict
 	}
@@ -249,7 +253,7 @@ func (b ImportBatch) Approve(actorID string, expectedVersion int64, consentEvide
 		return ImportBatch{}, ErrImportScanRequired
 	}
 	actorID = strings.TrimSpace(actorID)
-	if actorID == "" || actorID == b.UploadedBy {
+	if actorID == "" || (actorID == b.UploadedBy) != ownUpload {
 		return ImportBatch{}, ErrMakerChecker
 	}
 	if !consentEvidenceValid {
@@ -384,6 +388,25 @@ func (s *ImportService) RecordScan(ctx context.Context, identifier string, statu
 	}
 	return s.Repository.RecordScan(ctx, identifier, status, signatureValid, reason, expectedVersion, now)
 }
+
+// ContinueUpload authorises only a verified, linked upload belonging to this operator.
+func (s *ImportService) ContinueUpload(ctx context.Context, id, actor string, version int64) (ImportBatch, error) {
+	if s == nil {
+		return ImportBatch{}, ErrImportTransition
+	}
+	repo, ok := s.Repository.(interface {
+		ContinueUpload(context.Context, string, string, int64, time.Time) (ImportBatch, error)
+	})
+	if !ok {
+		return ImportBatch{}, ErrImportTransition
+	}
+	now := time.Now().UTC()
+	if s.Clock != nil {
+		now = s.Clock().UTC()
+	}
+	return repo.ContinueUpload(ctx, id, actor, version, now)
+}
+
 func (s *ImportService) Approve(ctx context.Context, identifier, actorID string, expectedVersion int64) (ImportBatch, error) {
 	if s == nil || s.Repository == nil {
 		return ImportBatch{}, errors.New("import repository is required")

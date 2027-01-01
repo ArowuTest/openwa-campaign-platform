@@ -13,7 +13,7 @@ export function ImportCohorts({ source }: { source: Source }) {
   const [count, setCount] = useState('1');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const [saved, setSaved] = useState<string[]>([]);
+  const [saved, setSaved] = useState<{ id: string; name: string }[]>([]);
   const active = useRef(true);
   const working = useRef(false);
   useEffect(() => {
@@ -28,7 +28,7 @@ export function ImportCohorts({ source }: { source: Source }) {
     setWholeId('');
     setMessage('');
     setSaved([]);
-    const confirmed: string[] = [];
+    const confirmed: typeof saved = [];
     try {
       const inventory = await collectBoundedPages<Segment>((cursor) =>
         apiRequest<ListEnvelope<Segment>>('/v1/segments?organisationId=' + encodeURIComponent(source.organisationId) +
@@ -49,7 +49,7 @@ export function ImportCohorts({ source }: { source: Source }) {
         }) });
         if (!result.id || !matches(result)) throw new Error('The saved group did not match the requested upload. Review the segment in Audience builder.');
         if (total === 1 && active.current) setWholeId(result.id);
-        confirmed.push(result.name);
+        confirmed.push({ id: result.id, name: result.name });
         if (active.current) setSaved([...confirmed]);
       }
       if (active.current) setMessage(total === 1 ? 'Upload ready for an eligibility check. No messages have been sent.' : 'All ' + total + ' groups are saved. No messages have been sent.');
@@ -77,8 +77,13 @@ export function ImportCohorts({ source }: { source: Source }) {
     </details>
     {message && <p role="status">{message}</p>}
     {wholeId && <Link className="text-link" href={'/audiences/builder?' + new URLSearchParams({ upload: source.id, segment: wholeId })}>Check eligible recipients</Link>}
-    {!wholeId && saved.length > 0 && <><ul>{saved.map(name => <li key={name}>{name}</li>)}</ul>
-      <p><Link href="/campaigns">Create a draft campaign</Link> for each group, choose its sender pool, then move the draft to audience building. In <Link href="/audiences/builder">Audience builder</Link>, open the matching group, estimate it and attach its snapshot to that campaign.</p>
+    {!wholeId && saved.length > 0 && <><ul>{saved.map(({ id, name }, index) => <li key={id}>
+        {name}{' '}
+        {!busy && saved.length === Number(count) && <Link className="text-link" href={'/audiences/builder?' + new URLSearchParams({
+          upload: source.id, segment: id, cohort: (index + 1) + '/' + saved.length
+        })}>Check eligible recipients for group {index + 1} of {saved.length}</Link>}
+      </li>)}</ul>
+      <p><Link href="/campaigns">Create a draft campaign</Link> for each group, choose its sender pool, then move the draft to audience building. Once all groups are saved, use the matching eligibility link above, estimate the group and attach its snapshot to that campaign.</p>
       <p>After approval, release each campaign from its workspace and monitor its send, delivery and failure counts there.</p></>}
   </section>;
 }

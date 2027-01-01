@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
-import { FilterBuilder } from '../components/filter-builder';
+import AudienceBuilderPage from '../app/audiences/builder/page';
 import { ImportCohorts } from '../app/audiences/imports/import-cohorts';
 import { DeliveryMonitor, FrozenAudiencePicker } from '../app/campaigns/[id]/sending-controls';
 import { envelope, mockHTTP } from './audience-component-test-helpers';
@@ -29,8 +29,13 @@ test('resumes a partial split, reuses the exact saved group and rejects a differ
   fireEvent.change(count, { target: { value: '2' } });
   fireEvent.click(prepare);
   await screen.findByText(/Confirmed 1 of 2/);
+  expect(screen.queryByRole('link', { name: /Check eligible/ })).toBeNull();
   fireEvent.click(prepare);
   await screen.findByText(/All 2 groups are saved/);
+  for (const [part, id] of [[1, 'segment-1'], [2, 'segment-3']] as const) {
+    const link = screen.getByRole('link', { name: 'Check eligible recipients for group ' + part + ' of 2' });
+    expect(link.getAttribute('href')).toBe('/audiences/builder?upload=' + source.id + '&segment=' + id + '&cohort=' + part + '%2F2');
+  }
   expect(attempts).toBe(3);
   expect(inventory).toEqual([1,2].map(i => expect.objectContaining({organisationId:'org-a',definition:{
     join:'AND',rules:[{definitionCode:'IMPORT_COHORT',operator:'equals',values:[source.id + '/' + i + '/2']}]
@@ -73,10 +78,13 @@ test('monitor refreshes only its campaign and distinguishes failed reads from ze
   expect(within(screen.getByText('Delivered').parentElement!).getByText('Unavailable')).toBeTruthy();
 });
 
-test.each([false, true])('whole upload reuses its group and checks for changes (edited=%s)', async (edited) => {
+test.each([
+  { cohort: '1/1', edited: false }, { cohort: '1/1', edited: true },
+  { cohort: '2/2', edited: false }, { cohort: '2/2', edited: true }
+])('builder checks saved group $cohort for changes (edited=$edited)', async ({ cohort, edited }) => {
   const id = 'bbbbbbbb-0000-4000-8000-000000000002';
-  const definition = { join: 'AND', rules: [{ definitionCode: 'IMPORT_COHORT', operator: 'equals', values: [source.id + '/1/1'] }] };
-  const group = { id, organisationId: source.organisationId, name: source.sourceName + ' \u00b7 ' + source.id + ' \u00b7 group 1', status: 'ACTIVE', definition, version: 1 };
+  const definition = { join: 'AND', rules: [{ definitionCode: 'IMPORT_COHORT', operator: 'equals', values: [source.id + '/' + cohort] }] };
+  const group = { id, organisationId: source.organisationId, name: source.sourceName + ' \u00b7 ' + source.id + ' \u00b7 group ' + cohort[0], status: 'ACTIVE', definition, version: 1 };
   const writes: string[] = [];
   mockHTTP((path, init) => {
     if (init.method === 'POST') writes.push(path);
@@ -89,12 +97,14 @@ test.each([false, true])('whole upload reuses its group and checks for changes (
     if (path.startsWith('/v1/consent-purposes?')) return envelope([{ id: 'p', organisationId: 'org-a', name: 'Promotion', code: 'PROMO', active: true, channel: 'WHATSAPP' }]);
     return envelope([]);
   });
-  const view = render(<ImportCohorts source={source} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Use entire upload' }));
-  const link = await screen.findByRole('link', { name: 'Check eligible recipients' });
-  expect(link.getAttribute('href')).toBe('/audiences/builder?upload=' + source.id + '&segment=' + id);
-  view.unmount();
-  render(<FilterBuilder uploadId={source.id} segmentId={id} />);
+  if (cohort === '1/1') {
+    const view = render(<ImportCohorts source={source} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Use entire upload' }));
+    const link = await screen.findByRole('link', { name: 'Check eligible recipients' });
+    expect(link.getAttribute('href')).toBe('/audiences/builder?upload=' + source.id + '&segment=' + id);
+    view.unmount();
+  }
+  render(await AudienceBuilderPage({ searchParams: Promise.resolve({ upload: source.id, segment: id, cohort: cohort === '1/1' ? undefined : cohort }) }));
   if (edited) {
     await screen.findByText(/no longer matches/);
     expect(screen.queryByLabelText('Organisation')).toBeNull();
@@ -103,7 +113,14 @@ test.each([false, true])('whole upload reuses its group and checks for changes (
     expect((screen.getByLabelText('Organisation') as HTMLSelectElement).value).toBe('org-a');
     expect((screen.getByLabelText('Consent purpose') as HTMLSelectElement).value).toBe('p');
     expect((screen.getByLabelText('Segment name') as HTMLInputElement).value).toBe(group.name);
-    expect(screen.getByDisplayValue(source.id + '/1/1')).toBeTruthy();
+    expect(screen.getByDisplayValue(source.id + '/' + cohort)).toBeTruthy();
   }
   expect(writes).toEqual([]);
+});
+
+test.each(['0/2', '3/2', '1/33', '1/02', '1/2/3'])('invalid split %s cannot open the builder', async cohort => {
+  render(await AudienceBuilderPage({ searchParams: Promise.resolve({
+    upload: source.id, segment: 'bbbbbbbb-0000-4000-8000-000000000002', cohort
+  }) }));
+  expect(screen.getByRole('alert').textContent).toContain('Invalid upload link');
 });

@@ -20,6 +20,18 @@ function inventory(path: string) {
   throw new Error('Unexpected HTTP request: ' + path);
 }
 
+test('upload handoff requires a deliberate campaign choice and retains it on refresh', async () => {
+  const calls = mockHTTP(inventory);
+  const view = render(<SegmentSnapshotManager {...props} requireCampaignSelection />);
+  await screen.findByRole('option', { name: /campaign-b campaign/ });
+  const picker = screen.getByLabelText('Audience-building campaign') as HTMLSelectElement;
+  expect(picker.value).toBe('');
+  fireEvent.change(picker, { target: { value: 'campaign-b' } });
+  view.rerender(<SegmentSnapshotManager {...props} refreshToken={1} requireCampaignSelection />);
+  await waitFor(() => expect(calls.filter(call => call.path.startsWith('/v1/campaigns?'))).toHaveLength(2));
+  expect(picker.value).toBe('campaign-b');
+});
+
 test('late organisation inventories cannot replace the current organisation segments or campaigns', async () => {
   const oldSegments = deferred<unknown>();
   const oldCampaigns = deferred<unknown>();

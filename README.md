@@ -1,19 +1,20 @@
 # Internal Audience & Campaign Platform
 
+[Internal broadcast workflow and acceptance criteria](docs/OPENWA_OPERATING_APPROACH.md) - owner decision, 31 December 2026.
+
 Private, internally operated platform for consent-governed audience management, cohort creation, campaign approvals, durable WhatsApp dispatch through isolated OpenWA gateway pools, and truthful campaign reporting.
 
-## Operating model
+## Standard workflow target
 
-External organisations do not receive portal access in the initial release. They request campaigns offline and provide the consent basis, approved content and audience data. Internal operators:
+Clients supply the list, consent evidence and campaign brief offline. One authorised internal operator should be able to complete the following steps.
 
-1. Create and govern the organisation record.
-2. Record and decide the offline consent review.
-3. Preview, validate and reconcile audience imports.
-4. Build a cohort using governed filters.
-5. Freeze an immutable audience snapshot.
-6. Approve the message, commercial terms, routing plan and final release.
-7. Dispatch through approved gateway and sender pools with durable recipient obligations.
-8. Report submitted, sent, delivered, read, failed and unknown outcomes separately.
+1. Record or select the offline verification and its evidence reference for the organisation.
+2. Upload the list and review validation results. Use all eligible contacts by default or split the list if needed.
+3. Compose the message, attach media if needed and select a sender or pool.
+4. Preview the exact audience, content and timing. Confirm once to send or schedule.
+5. Monitor and report submitted, sent, delivered, read, failed and unknown outcomes separately.
+
+The system enforces scope, suppression, audit, snapshot integrity and safe dispatch in the background. Some existing paths still require separate reviewers. Treat those steps as implementation gaps for routine campaigns. Verify the full journey before claiming release readiness.
 
 ## Technology boundaries
 

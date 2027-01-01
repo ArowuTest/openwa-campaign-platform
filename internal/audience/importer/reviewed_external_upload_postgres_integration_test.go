@@ -211,8 +211,20 @@ func runReviewedUpload(t *testing.T, organisationScope bool) {
 		t.Fatalf("mismatched purpose approved: %v", err)
 	}
 	exec("UPDATE consent_purposes SET code='QA_PROMO' WHERE id=$1::uuid", purpose)
-	batch, err = imports.Approve(ctx, batch.ID, checker, batch.Version)
-	if err != nil || batch.ApprovedBy != checker {
+	actor := checker
+	if organisationScope {
+		actor = maker
+		if _, err = imports.ContinueUpload(ctx, batch.ID, checker, batch.Version); !errors.Is(err, ErrMakerChecker) {
+			t.Fatalf("different operator continued upload: %v", err)
+		}
+		if _, err = imports.ContinueUpload(ctx, batch.ID, maker, batch.Version-1); !errors.Is(err, ErrImportConflict) {
+			t.Fatalf("stale version accepted: %v", err)
+		}
+		batch, err = imports.ContinueUpload(ctx, batch.ID, maker, batch.Version)
+	} else {
+		batch, err = imports.Approve(ctx, batch.ID, checker, batch.Version)
+	}
+	if err != nil || batch.ApprovedBy != actor {
 		t.Fatalf("import approval err=%v", err)
 	}
 	merger := &PostgreSQLMergeRepository{DB: db}

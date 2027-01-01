@@ -314,8 +314,8 @@ func (s UploadSession) ClaimFinalisation(workerID string, leaseDuration time.Dur
 	if workerID == "" {
 		return UploadSession{}, FinalisationLease{}, errors.New("finalisation worker ID is required")
 	}
-	if leaseDuration <= 0 || leaseDuration > 30*time.Minute {
-		return UploadSession{}, FinalisationLease{}, errors.New("finalisation lease duration must be between 1ns and 30m")
+	if leaseDuration < time.Microsecond || leaseDuration > 30*time.Minute {
+		return UploadSession{}, FinalisationLease{}, errors.New("finalisation lease duration must be between 1us and 30m")
 	}
 	switch s.State {
 	case UploadSessionUploaded:
@@ -332,7 +332,8 @@ func (s UploadSession) ClaimFinalisation(workerID string, leaseDuration time.Dur
 	next.State = UploadSessionFinalising
 	next.FinaliserLeaseOwner = workerID
 	next.FinaliserLeaseVersion++
-	expiresAt := now.Add(leaseDuration)
+	// PostgreSQL stores lease timestamps at microsecond precision. Fence on the exact stored value.
+	expiresAt := now.Add(leaseDuration).Truncate(time.Microsecond)
 	next.FinaliserLeaseExpiresAt = &expiresAt
 	next.Version++
 	next.UpdatedAt = now
@@ -344,13 +345,14 @@ func (s UploadSession) RenewFinalisation(lease FinalisationLease, leaseDuration 
 	if s.State != UploadSessionFinalising {
 		return UploadSession{}, FinalisationLease{}, ErrUploadSessionState
 	}
-	if leaseDuration <= 0 || leaseDuration > 30*time.Minute {
-		return UploadSession{}, FinalisationLease{}, errors.New("finalisation lease duration must be between 1ns and 30m")
+	if leaseDuration < time.Microsecond || leaseDuration > 30*time.Minute {
+		return UploadSession{}, FinalisationLease{}, errors.New("finalisation lease duration must be between 1us and 30m")
 	}
 	if err := s.validateFinalisationLease(lease, now); err != nil {
 		return UploadSession{}, FinalisationLease{}, err
 	}
-	expiresAt := now.Add(leaseDuration)
+	// PostgreSQL stores lease timestamps at microsecond precision. Fence on the exact stored value.
+	expiresAt := now.Add(leaseDuration).Truncate(time.Microsecond)
 	if s.FinaliserLeaseExpiresAt == nil || !expiresAt.After(s.FinaliserLeaseExpiresAt.UTC()) {
 		return UploadSession{}, FinalisationLease{}, errors.New("finalisation renewal must extend the current lease")
 	}

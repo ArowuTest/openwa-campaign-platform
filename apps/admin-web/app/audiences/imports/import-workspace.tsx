@@ -107,6 +107,7 @@ type DirectUploadTargetEnvelope = {
 
 type AudienceImport = {
   uploadedBy: string;
+  uploadSessionId?: string;
   id: string;
   organisationId: string;
   consentReviewId: string;
@@ -370,17 +371,24 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
     }
   }, []);
 
+  const updateImport = useCallback((value: AudienceImport) => {
+    setImportBatch(value);
+    setRecentImports(rows => rows.map(row =>
+      row.id === value.id && row.organisationId === value.organisationId ? { ...row, ...value } : row
+    ));
+  }, []);
+
   const loadImport = useCallback(async (importId: string) => {
     try {
       const value = await apiRequest<AudienceImport>('/v1/audience-imports/' + importId);
-      setImportBatch(value);
+      updateImport(value);
       if (['COMPLETED', 'COMPLETED_WITH_EXCEPTIONS'].includes(value.status)) {
         await loadReconciliation(value.id);
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to load import state');
     }
-  }, [loadReconciliation]);
+  }, [loadReconciliation, updateImport]);
 
   const loadRecentImports = useCallback(async (orgId: string, cursor = '', append = false) => {
     if (!orgId) return;
@@ -694,7 +702,7 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
         setSessionEnvelope(completed);
         current = completed.session;
       }
-      setNotice('The source is durably uploaded. Security scanning and validation continue on the server; you may leave this page and return later.');
+      setNotice('');
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === 'AbortError') {
         setNotice('Upload paused. Completed parts are durable; select Resume upload to continue.');
@@ -733,22 +741,22 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
   }
 
   async function approveImport() {
-    if (!importBatch || !mayApproveBatch || busy) return;
+    if (!importBatch || (!ownUpload && !mayApproveBatch) || busy) return;
     setBusy('approving');
     setError('');
     try {
       const value = await apiRequest<AudienceImport>(
-        '/v1/audience-imports/' + importBatch.id + '/approve',
+        '/v1/audience-imports/' + importBatch.id + (ownUpload ? '/continue' : '/approve'),
         { method: 'POST', body: JSON.stringify({ expectedVersion: importBatch.version }) }
       );
-      setImportBatch(value);
-      setNotice('Import approved. Canonical merge is running asynchronously.');
+      updateImport(value);
+      setNotice('');
     } catch (cause) {
       if (requiresStepUp(cause)) {
         goToStepUp();
         return;
       }
-      setError(cause instanceof Error ? cause.message : 'Import approval failed');
+      setError(cause instanceof Error ? cause.message : 'Could not prepare contacts');
     } finally {
       setBusy('');
     }
@@ -851,17 +859,35 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
     selectedReview.organisationId === organisationId && selectedPurpose.organisationId === organisationId &&
     selectedPurpose.consentReviewId === selectedReview.id && selectedReview.wordingVersion?.trim() &&
     selectedPurpose.wordingVersion === selectedReview.wordingVersion);
+  const ownUpload = Boolean(canWrite && importBatch?.organisationId === organisationId &&
+    importBatch.uploadedBy === operatorId && importBatch.uploadSessionId && importBatch.validRows > 0 &&
+    importBatch.malwareStatus === 'CLEAN');
   const mayApproveBatch = canApprove && importBatch?.organisationId === organisationId && Boolean(importBatch.uploadedBy) && importBatch?.uploadedBy !== operatorId;
   const canUpload = Boolean(
     canWrite && file && fileFingerprint && organisationId && consentReviewId && purposeId && sourceName.trim() && mapping.msisdn.trim() &&
     (session ? true : governanceSelectionValid)
   );
   const uploadActive = busy === 'uploading';
+  const batchNotice = (() => {
+    if (!importBatch || importBatch.organisationId !== organisationId) return '';
+    if (['APPROVED', 'IMPORTING'].includes(importBatch.status)) {
+      return ownUpload ? 'Preparing contacts. No messages have been sent.' : 'Import approved. Preparing contacts.';
+    }
+    if (!['COMPLETED', 'COMPLETED_WITH_EXCEPTIONS'].includes(importBatch.status)) return '';
+    const result = importBatch.status === 'COMPLETED' ? 'Import complete.' : 'Import complete with exceptions.';
+    return result + ' ' + importBatch.insertedContacts.toLocaleString() + ' inserted, ' +
+      importBatch.updatedContacts.toLocaleString() + ' updated. No messages have been sent.';
+  })();
+  const progressNotice = importBatch?.organisationId === organisationId && importBatch.status === 'PREVIEW_READY'
+    ? ownUpload ? 'Validation complete. Review the counts and continue with valid rows.' : 'Validation complete. Review the results below.'
+    : !importBatch && (session?.state === 'UPLOADED' || session?.state === 'FINALISING')
+      ? 'File transfer complete. Server checks are still pending. Do not upload the file again.'
+      : '';
 
   return (
     <div className="workspace-stack">
       <section className="card import-journey" aria-label="Audience import journey">
-        {['Source & governance', 'Map columns', 'Transfer', 'Validate', 'Approve & merge', 'Reconcile'].map((label, index) => (
+        {['Source & governance', 'Map columns', 'Transfer', 'Validate', 'Review & merge', 'Reconcile'].map((label, index) => (
           <div key={label} className={'journey-step ' + (journeyStep === index ? 'journey-step-active' : journeyStep > index ? 'journey-step-complete' : '')}>
             <span>{index + 1}</span><strong>{label}</strong>
           </div>
@@ -869,7 +895,7 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
       </section>
 
       {error ? <div ref={feedback} tabIndex={-1} className="alert alert-danger" role="alert">{error}</div> : null}
-      {notice && !error ? <div ref={feedback} tabIndex={-1} className="alert alert-success" role="status">{notice}</div> : null}
+      {(notice || batchNotice || progressNotice) && !error ? <div ref={feedback} tabIndex={-1} className="alert alert-success" role="status">{notice || batchNotice || progressNotice}</div> : null}
 
       <div className="split-layout">
         <form className="card form-stack" onSubmit={startOrResumeUpload}>
@@ -920,7 +946,7 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
             <label>Consent purpose
               <select disabled={formLocked || !consentReviewId} required value={purposeId} onChange={(event) => setPurposeId(event.target.value)}>
                 <option value="">Select active purpose</option>
-                {purposes.map((item) => <option key={item.id} value={item.id}>{item.code} â€” {item.name}</option>)}
+                {purposes.map((item) => <option key={item.id} value={item.id}>{item.code} - {item.name}</option>)}
               </select>
             </label>
             <label>Default country
@@ -1004,7 +1030,7 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
         </form>
 
         <aside className="card sticky-panel">
-          <h2>Durable job status</h2>
+          <h2>Import status</h2>
           {!session && !importBatch ? (
             <div className="empty-state"><strong>No active import</strong><p>Select an organisation to view recent imports.</p></div>
           ) : null}
@@ -1012,14 +1038,14 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
             <>
               <dl className="definition-list">
                 <div><dt>Upload session</dt><dd className="mono-small">{session.id}</dd></div>
-                <div><dt>Stage</dt><dd>{nextImportStage(session.state)}</dd></div>
+                {!importBatch && <div><dt>Stage</dt><dd>{nextImportStage(session.state)}</dd></div>}
                 <div><dt>Transport</dt><dd>{sessionEnvelope?.preferredTransport || sessionEnvelope?.transport || 'RELAY'}</dd></div>
                 <div><dt>Expires</dt><dd>{new Date(session.expiresAt).toLocaleString()}</dd></div>
               </dl>
               {progress ? (
                 <div className="upload-progress" aria-label={'Upload progress ' + progress.percent + ' percent'}>
                   <div className="progress-track"><span style={{ width: progress.percent + '%' }} /></div>
-                  <div className="progress-meta"><strong>{progress.percent}% durable</strong><span>{progress.bytesLabel}</span><span>{progress.partsLabel}</span></div>
+                  <div className="progress-meta"><strong>{progress.percent}% transferred</strong><span>{progress.bytesLabel}</span><span>{progress.partsLabel}</span></div>
                 </div>
               ) : null}
               {session.failureReason ? <div className="alert alert-danger">{session.failureReason}</div> : null}
@@ -1078,7 +1104,7 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
                       <td><strong>{item.sourceName}</strong>{item.sourceSystem ? <small>{item.sourceSystem}</small> : null}</td>
                       <td>{item.originalFilename}<small>{item.byteSize.toLocaleString()} bytes</small></td>
                       <td><StatusBadge status={item.status} />{item.failureReason ? <small>{item.failureReason}</small> : null}</td>
-                      <td>{item.validRows.toLocaleString()} / {item.uploadedRows.toLocaleString()}<small>{item.invalidRows.toLocaleString()} invalid · {item.duplicateRows.toLocaleString()} duplicates</small></td>
+                      <td>{item.validRows.toLocaleString()} / {item.uploadedRows.toLocaleString()}<small>{item.invalidRows.toLocaleString()} invalid, {item.duplicateRows.toLocaleString()} duplicates</small></td>
                       <td>{new Date(item.updatedAt).toLocaleString()}</td>
                       <td><button type="button" className="secondary compact-button" onClick={() => void openRecentImport(item)}>Open</button></td>
                     </tr>
@@ -1111,9 +1137,9 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
         <section className="card">
           <div className="workspace-hero">
             <div>
-              <span className="eyebrow">Maker-checker boundary</span>
+              <span className="eyebrow">Upload results</span>
               <h2>Validation review</h2>
-              <p className="muted">Review authoritative totals before approving canonical contact mutation. The uploader cannot self-approve.</p>
+              <p className="muted">Check the totals before updating contacts. Invalid and duplicate rows are excluded. No messages will be sent.</p>
             </div>
             <StatusBadge status={importBatch.status} />
           </div>
@@ -1123,9 +1149,13 @@ function ImportWorkspace({ operatorId, canWrite, canApprove }: { operatorId: str
             <div className="metric-tile danger"><span>Invalid</span><strong>{importBatch.invalidRows.toLocaleString()}</strong></div>
             <div className="metric-tile warning"><span>Duplicates</span><strong>{importBatch.duplicateRows.toLocaleString()}</strong></div>
           </div>
-          {mayApproveBatch ? <div className="button-row">
-            <button className="primary" disabled={Boolean(busy)} onClick={() => void approveImport()}>{busy === 'approving' ? 'Approvingâ€¦' : 'Approve import and start merge'}</button>
-          </div> : <p className="alert alert-information">An independent operator with audience approval permission must approve this import.</p>}
+          {ownUpload || mayApproveBatch ? <div className="button-row">
+            <button className="primary" disabled={Boolean(busy)} onClick={() => void approveImport()}>
+              {busy === 'approving' ? 'Preparing contacts...' : ownUpload
+                ? 'Continue with ' + importBatch.validRows.toLocaleString() + (importBatch.validRows === 1 ? ' valid row' : ' valid rows')
+                : 'Approve import and start merge'}
+            </button>
+          </div> : <p className="alert alert-information">This account cannot continue this import. Check the uploader, file status and valid row count.</p>}
         </section>
       ) : null}
 

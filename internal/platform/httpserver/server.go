@@ -265,6 +265,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/audience-imports", s.require("audience.read", s.listAudienceImports))
 	mux.Handle("POST /api/v1/audience-imports", s.require("audience.write", s.intakeAudienceImport))
 	mux.Handle("GET /api/v1/audience-imports/{id}", s.require("audience.read", s.getAudienceImport))
+	mux.Handle("POST /api/v1/audience-imports/{id}/continue", s.require("audience.write", s.continueAudienceImport))
 	mux.Handle("POST /api/v1/audience-imports/{id}/approve", s.require("audience.approve", s.approveAudienceImport))
 	mux.Handle("POST /api/v1/audience-imports/{id}/cancel", s.require("audience.write", s.cancelAudienceImport))
 	mux.Handle("POST /api/v1/audience-imports/{id}/rollback", s.require("audience.import.rollback", s.rollbackAudienceImport))
@@ -2209,29 +2210,56 @@ type approveAudienceImportRequest struct {
 	ExpectedVersion int64 `json:"expectedVersion"`
 }
 
+func (s *Server) continueAudienceImport(w http.ResponseWriter, r *http.Request) {
+	s.startAudienceMerge(w, r, true)
+}
+
 func (s *Server) approveAudienceImport(w http.ResponseWriter, r *http.Request) {
+	s.startAudienceMerge(w, r, false)
+}
+
+func (s *Server) startAudienceMerge(w http.ResponseWriter, r *http.Request, ownUpload bool) {
 	if s.deps.AudienceImports == nil {
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, "AUDIENCE_IMPORTS_UNAVAILABLE", "Audience-import records are not configured.", nil)
 		return
 	}
+	auditAction := "audience_import.approve"
+	if ownUpload {
+		auditAction = "audience_import.continue"
+	}
 	var input approveAudienceImportRequest
 	if err := httpx.DecodeJSON(w, r, 64<<10, &input); err != nil {
-		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "The import approval request is invalid.", map[string]any{"detail": err.Error()})
+		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "The import request is invalid.", map[string]any{"detail": err.Error()})
 		return
 	}
 	principal, _ := identity.PrincipalFromContext(r.Context())
 	if !identity.StepUpSatisfied(principal.Session, time.Now().UTC(), 10*time.Minute) {
-		s.deps.Identity.RecordStepUpRequired(r.Context(), principal.User.ID, "audience_import.approve", authenticationAttempt(r, principal.User.Email))
-		httpx.WriteError(w, r, http.StatusForbidden, "STEP_UP_REQUIRED", "Recent multi-factor verification is required to approve an audience import.", nil)
+		s.deps.Identity.RecordStepUpRequired(r.Context(), principal.User.ID, auditAction, authenticationAttempt(r, principal.User.Email))
+		httpx.WriteError(w, r, http.StatusForbidden, "STEP_UP_REQUIRED", "Verify your identity again to update contacts.", nil)
 		return
 	}
-	batch, err := s.deps.AudienceImports.Approve(r.Context(), r.PathValue("id"), principal.User.ID, input.ExpectedVersion)
+	action := s.deps.AudienceImports.Approve
+	if ownUpload {
+		action = s.deps.AudienceImports.ContinueUpload
+	}
+	batch, err := action(r.Context(), r.PathValue("id"), principal.User.ID, input.ExpectedVersion)
 	switch {
 	case errors.Is(err, importer.ErrImportNotFound):
 		httpx.WriteError(w, r, http.StatusNotFound, "AUDIENCE_IMPORT_NOT_FOUND", "The audience import was not found.", nil)
 	case errors.Is(err, importer.ErrImportConflict):
-		httpx.WriteError(w, r, http.StatusConflict, "AUDIENCE_IMPORT_VERSION_CONFLICT", "The audience import changed; reload before approving.", nil)
+		httpx.WriteError(w, r, http.StatusConflict, "AUDIENCE_IMPORT_VERSION_CONFLICT", "The audience import changed. Reload the results before continuing.", nil)
 	case err != nil:
+		if ownUpload {
+			switch {
+			case errors.Is(err, importer.ErrMakerChecker):
+				httpx.WriteError(w, r, http.StatusForbidden, "UPLOAD_OWNER_REQUIRED", "Only the operator who uploaded this file can continue it.", nil)
+			case errors.Is(err, importer.ErrImportApprovalEvidence), errors.Is(err, importer.ErrImportScanRequired), errors.Is(err, importer.ErrImportTransition):
+				httpx.WriteError(w, r, http.StatusUnprocessableEntity, "UPLOAD_NOT_READY", "Check the upload, scan results and current consent record before continuing.", nil)
+			default:
+				s.internalError(w, r, err)
+			}
+			return
+		}
 		httpx.WriteError(w, r, http.StatusUnprocessableEntity, "AUDIENCE_IMPORT_APPROVAL_REJECTED", "The audience import approval was rejected.", map[string]any{"detail": err.Error()})
 	default:
 		httpx.WriteJSON(w, http.StatusOK, batch)
